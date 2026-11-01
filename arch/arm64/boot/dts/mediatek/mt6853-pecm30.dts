@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * Device Tree Source for OPPO PECM30 (MT6853 / Dimensity 720)
+ *
+ * Copyright (c) 2026 Antigravity & contributors
+ */
+
+/dts-v1/;
+#include "mt6853.dtsi"
+
+/ {
+	model = "OPPO A53 5G (PECM30)";
+	compatible = "oppo,pecm30", "mediatek,mt6853";
+
+	reg_vusb33: regulator-vusb33 {
+		compatible = "regulator-fixed";
+		regulator-name = "vusb33";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:921600n1";
+		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused ramoops.mem_address=0x4d010000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000";
+
+		/*
+		 * Stock LK initializes the DSI panel at 1080x2400. In fastboot boot,
+		 * LK leaves Buffer 1 (0x7ac06000) active after video_puts().
+		 * simple-framebuffer binds to this region providing fbcon direct console.
+		 */
+		framebuffer: framebuffer@7ac06000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x7ac06000 0x0 (1088 * 2400 * 4)>;
+			width = <1080>;
+			height = <2400>;
+			stride = <4320>;
+			format = "a8r8g8b8";
+			status = "okay";
+		};
+	};
+
+	aliases {
+		serial0 = &apuart0;
+		serial1 = &apuart1;
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		ufs0 = &ufshci;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x2 0x00000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Arm Trusted Firmware (BL31) runtime memory */
+		atf_reserved: atf@4ce00000 {
+			reg = <0x0 0x4ce00000 0x0 0x200000>;
+			no-map;
+		};
+
+		/* MediaTek RAM console */
+		ram_console: ram-console@4d000000 {
+			reg = <0x0 0x4d000000 0x0 0x10000>;
+			no-map;
+		};
+
+		/* pstore / ramoops region matching stock Android layout */
+		ramoops: ramoops@4d010000 {
+			compatible = "ramoops";
+			reg = <0x0 0x4d010000 0x0 0xe0000>;
+			console-size = <0x40000>;
+			pmsg-size = <0x10000>;
+			no-map;
+		};
+
+		/* Mini RDUMP */
+		minirdump: minirdump@4d0f0000 {
+			reg = <0x0 0x4d0f0000 0x0 0x10000>;
+			no-map;
+		};
+
+		picachu_reserved: picachu@5ff00000 {
+			reg = <0x0 0x5ff00000 0x0 0x80000>;
+			no-map;
+		};
+
+		adsp_reserved: adsp@76000000 {
+			reg = <0x0 0x76000000 0x0 0xa20000>;
+			no-map;
+		};
+
+		spm_reserved: spm@77ff0000 {
+			reg = <0x0 0x77ff0000 0x0 0x10000>;
+			no-map;
+		};
+
+		/* LK framebuffer carveout */
+		fb_reserved: framebuffer@7a210000 {
+			reg = <0x0 0x7a210000 0x0 0x1df0000>;
+			no-map;
+		};
+
+		mcupm_reserved: mcupm@7c000000 {
+			reg = <0x0 0x7c000000 0x0 0x100000>;
+			no-map;
+		};
+
+		/* TrustZone / OP-TEE secure memory */
+		tee_reserved: tee@7c100000 {
+			reg = <0x0 0x7c100000 0x0 0x3b00000>;
+			no-map;
+		};
+
+		tee_secmem: tee-secmem@7fc00000 {
+			reg = <0x0 0x7fc00000 0x0 0x200000>;
+			no-map;
+		};
+
+		sspm_reserved: sspm@7feb0000 {
+			reg = <0x0 0x7feb0000 0x0 0x100000>;
+			no-map;
+		};
+
+		log_store: log-store@7ffbf000 {
+			reg = <0x0 0x7ffbf000 0x0 0x40000>;
+			no-map;
+		};
+
+		emi_mbist: emi-mbist@7ffff000 {
+			reg = <0x0 0x7ffff000 0x0 0x1000>;
+			no-map;
+		};
+
+		/* Cellular Modem (MD) shared memory */
+		ap_md_c_smem: md-smem@88000000 {
+			reg = <0x0 0x88000000 0x0 0x5460000>;
+			no-map;
+		};
+
+		ap_md_nc_smem: md-nc-smem@8e000000 {
+			reg = <0x0 0x8e000000 0x0 0x300000>;
+			no-map;
+		};
+
+		scp_reserved: scp@97b00000 {
+			reg = <0x0 0x97b00000 0x0 0x500000>;
+			no-map;
+		};
+
+		vpu_reserved: vpu@b7e70000 {
+			reg = <0x0 0xb7e70000 0x0 0x1b90000>;
+			no-map;
+		};
+
+		atf_log: atf-log@bfe00000 {
+			reg = <0x0 0xbfe00000 0x0 0x40000>;
+			no-map;
+		};
+
+		ccci_tag: ccci-tag@bff70000 {
+			reg = <0x0 0xbff70000 0x0 0x10000>;
+			no-map;
+		};
+
+		atf_ramdump: atf-ramdump@bff80000 {
+			reg = <0x0 0xbff80000 0x0 0x80000>;
+			no-map;
+		};
+
+		md_usage1: md-usage@e0000000 {
+			reg = <0x0 0xe0000000 0x0 0x2130000>;
+			no-map;
+		};
+
+		drdi_mem: drdi@e2130000 {
+			reg = <0x0 0xe2130000 0x0 0x320000>;
+			no-map;
+		};
+
+		md_usage2: md-usage@e2450000 {
+			reg = <0x0 0xe2450000 0x0 0x10000>;
+			no-map;
+		};
+
+		md_usage3: md-usage@e3000000 {
+			reg = <0x0 0xe3000000 0x0 0x150000>;
+			no-map;
+		};
+
+		md_usage4: md-usage@e4000000 {
+			reg = <0x0 0xe4000000 0x0 0x78c0000>;
+			no-map;
+		};
+
+		md_usage5: md-usage@fb180000 {
+			reg = <0x0 0xfb180000 0x0 0x2180000>;
+			no-map;
+		};
+
+		dpm_reserved: dpm@ffe60000 {
+			reg = <0x0 0xffe60000 0x0 0x190000>;
+			no-map;
+		};
+
+		/* DRAM controller calibration regions */
+		dramc_rk0: dramc@13ffff000 {
+			reg = <0x1 0x3ffff000 0x0 0x1000>;
+			no-map;
+		};
+
+		dramc_rk1: dramc@23ffff000 {
+			reg = <0x2 0x3ffff000 0x0 0x1000>;
+			no-map;
+		};
+	};
+};
+
+&apuart0 {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&u2phy {
+	status = "okay";
+};
+
+&u2port0 {
+	status = "okay";
+};
+
+&usb {
+	mediatek,force-vbus;
+	mediatek,force-device-mode;
+	vusb33-supply = <&reg_vusb33>;
+	status = "okay";
+};

@@ -83,6 +83,17 @@
 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
 	 */
 SYM_CODE_START(primary_entry)
+	mov	x21, x0				// preserve DTB pointer
+
+	// Disable hardware watchdog (toprgu)
+	mov	x0, #0x7000
+	movk	x0, #0x1000, lsl #16		// 0x10007000 (MTK_WDT_MODE)
+	mov	w1, #0x0000
+	movk	w1, #0x2200, lsl #16		// 0x22000000 (WDT_MODE_KEY, bit 0 WDT_MODE_EN = 0)
+	str	w1, [x0]
+
+	mov	x0, x21				// restore DTB pointer
+
 	bl	record_mmu_state
 	bl	preserve_boot_args
 

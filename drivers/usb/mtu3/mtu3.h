@@ -369,6 +369,8 @@ struct mtu3 {
 	unsigned connected:1;
 	unsigned async_callbacks:1;
 	unsigned separate_fifo:1;
+	unsigned force_vbus:1;
+	unsigned force_device_mode:1;
 
 	u8 address;
 	u8 test_mode_nr;

@@ -85,9 +85,13 @@ static inline void mtu3_hs_softconn_set(struct mtu3 *mtu, bool enable)
 	if (enable) {
 		mtu3_setbits(mtu->mac_base, U3D_POWER_MANAGEMENT,
 			SOFT_CONN | SUSPENDM_ENABLE);
+		mtu3_setbits(mtu->mac_base, U3D_DEVICE_CONTROL, DC_SESSION);
+		if (mtu->force_vbus || mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+			mtu3_setbits(mtu->mac_base, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
 	} else {
 		mtu3_clrbits(mtu->mac_base, U3D_POWER_MANAGEMENT,
 			SOFT_CONN | SUSPENDM_ENABLE);
+		mtu3_clrbits(mtu->mac_base, U3D_DEVICE_CONTROL, DC_SESSION);
 	}
 	dev_dbg(mtu->dev, "SOFTCONN = %d\n", !!enable);
 }
@@ -115,6 +119,11 @@ static int mtu3_device_enable(struct mtu3 *mtu)
 		if (mtu->u3_capable)
 			mtu3_setbits(ibase, SSUSB_U3_CTRL(0),
 				     SSUSB_U3_PORT_DUAL_MODE);
+	}
+
+	if (mtu->force_device_mode || mtu->force_vbus) {
+		mtu3_setbits(ibase, SSUSB_U2_CTRL(0),
+			     SSUSB_U2_PORT_FORCE_IDDIG | SSUSB_U2_PORT_RG_IDDIG);
 	}
 
 	return ssusb_check_clocks(mtu->ssusb, check_clk);
@@ -150,6 +159,11 @@ static void mtu3_dev_power_on(struct mtu3 *mtu)
 		mtu3_clrbits(ibase, SSUSB_U3_CTRL(0), SSUSB_U3_PORT_PDN);
 
 	mtu3_clrbits(ibase, SSUSB_U2_CTRL(0), SSUSB_U2_PORT_PDN);
+
+	if (mtu->force_device_mode || mtu->force_vbus) {
+		mtu3_setbits(ibase, SSUSB_U2_CTRL(0),
+			     SSUSB_U2_PORT_FORCE_IDDIG | SSUSB_U2_PORT_RG_IDDIG);
+	}
 }
 
 static void mtu3_dev_power_down(struct mtu3 *mtu)
@@ -346,8 +360,11 @@ void mtu3_dev_on_off(struct mtu3 *mtu, int is_on)
 	else
 		mtu3_hs_softconn_set(mtu, is_on);
 
-	dev_info(mtu->dev, "gadget (%s) pullup D%s\n",
-		usb_speed_string(mtu->speed), is_on ? "+" : "-");
+	dev_info(mtu->dev, "gadget (%s) pullup D%s [misc=0x%x, devctl=0x%x, u2ctrl=0x%x]\n",
+		usb_speed_string(mtu->speed), is_on ? "+" : "-",
+		mtu3_readl(mtu->mac_base, U3D_MISC_CTRL),
+		mtu3_readl(mtu->mac_base, U3D_DEVICE_CONTROL),
+		mtu3_readl(mtu->ippc_base, SSUSB_U2_CTRL(0)));
 }
 
 void mtu3_start(struct mtu3 *mtu)
@@ -360,6 +377,11 @@ void mtu3_start(struct mtu3 *mtu)
 	mtu3_dev_power_on(mtu);
 	mtu3_csr_init(mtu);
 	mtu3_set_speed(mtu, mtu->speed);
+
+	if (mtu->force_vbus || mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL) {
+		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+		mtu3_setbits(mbase, U3D_DEVICE_CONTROL, DC_SESSION);
+	}
 
 	/* Initialize the default interrupts */
 	mtu3_intr_enable(mtu);
@@ -660,7 +682,10 @@ static void mtu3_regs_init(struct mtu3 *mtu)
 	/* U2/U3 detected by HW */
 	mtu3_writel(mbase, U3D_DEVICE_CONF, 0);
 	/* vbus detected by HW */
-	mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	if (mtu->force_vbus || mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL)
+		mtu3_setbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
+	else
+		mtu3_clrbits(mbase, U3D_MISC_CTRL, VBUS_FRC_EN | VBUS_ON);
 	/* use new QMU format when HW version >= 0x1003 */
 	if (mtu->gen2cp)
 		mtu3_writel(mbase, U3D_QFCR, ~0x0);
@@ -802,8 +827,11 @@ static irqreturn_t mtu3_irq(int irq, void *data)
 	if (level1 & EP_CTRL_INTR)
 		mtu3_link_isr(mtu);
 
-	if (level1 & MAC2_INTR)
+	if (level1 & MAC2_INTR) {
+		dev_info_ratelimited(mtu->dev, "MAC2 INTR: u2comm=0x%x\n",
+				     mtu3_readl(mtu->mac_base, U3D_COMMON_USB_INTR));
 		mtu3_u2_common_isr(mtu);
+	}
 
 	if (level1 & MAC3_INTR)
 		mtu3_u3_ltssm_isr(mtu);
@@ -867,6 +895,14 @@ static int mtu3_hw_init(struct mtu3 *mtu)
 
 	dev_info(mtu->dev, "IP version 0x%x(%s IP)\n", mtu->hw_version,
 		mtu->u3_capable ? "U3" : "U2");
+
+	mtu->force_vbus = device_property_read_bool(mtu->dev, "mediatek,force-vbus");
+	mtu->force_device_mode = device_property_read_bool(mtu->dev, "mediatek,force-device-mode") ||
+				 (mtu->ssusb->dr_mode == USB_DR_MODE_PERIPHERAL);
+	if (mtu->force_vbus)
+		dev_info(mtu->dev, "forcing VBUS detection\n");
+	if (mtu->force_device_mode)
+		dev_info(mtu->dev, "forcing IDDIG device mode\n");
 
 	mtu3_check_params(mtu);
 

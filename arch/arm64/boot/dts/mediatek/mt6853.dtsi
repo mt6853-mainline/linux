@@ -266,6 +266,15 @@
 			status = "disabled";
 		};
 
+		trng: rng@1020f000 {
+			compatible = "mediatek,mt6853-rng", "mediatek,mt7623-rng";
+			reg = <0x0 0x1020f000 0x0 0x1000>;
+			interrupts = <GIC_SPI 207 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>;
+			clock-names = "rng";
+			status = "okay";
+		};
+
 		apdma: dma-controller@10217a80 {
 			compatible = "mediatek,mt6853-uart-dma", "mediatek,mt6835-uart-dma";
 			reg = <0x0 0x10217a80 0x0 0x80>,

@@ -189,8 +189,10 @@ static int mtk_rng_probe(struct platform_device *pdev)
 			return PTR_ERR(priv->base);
 
 		if (IS_ENABLED(CONFIG_HAVE_ARM_SMCCC) &&
-		    of_device_is_compatible(pdev->dev.of_node,
-					    "mediatek,mt7986-rng") &&
+		    (of_device_is_compatible(pdev->dev.of_node,
+					     "mediatek,mt7986-rng") ||
+		     of_device_is_compatible(pdev->dev.of_node,
+					     "mediatek,mt6853-rng")) &&
 		    !mtk_rng_hw_accessible(priv)) {
 			priv->flags |= MTK_RNG_SMC;
 			dev_info(&pdev->dev,
@@ -262,6 +264,7 @@ static const struct dev_pm_ops mtk_rng_pm_ops = {
 #endif	/* CONFIG_PM */
 
 static const struct of_device_id mtk_rng_match[] = {
+	{ .compatible = "mediatek,mt6853-rng" },
 	{ .compatible = "mediatek,mt7623-rng" },
 	{ .compatible = "mediatek,mt7981-rng", .data = (void *)MTK_RNG_SMC },
 	{ .compatible = "mediatek,mt7986-rng" },

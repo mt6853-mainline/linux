@@ -5,6 +5,7 @@
 
 #include <linux/devm-helpers.h>
 #include <linux/init.h>
+#include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/linear_range.h>
@@ -817,9 +818,11 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 				     "Failed to register power supply dev\n");
 
 
-	ret = mt6360_chg_irq_register(pdev);
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret, "Failed to register irqs\n");
+	if (to_i2c_client(pdev->dev.parent)->irq > 0) {
+		ret = mt6360_chg_irq_register(pdev);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret, "Failed to register irqs\n");
+	}
 
 	config.dev = &pdev->dev;
 	config.regmap = mci->regmap;

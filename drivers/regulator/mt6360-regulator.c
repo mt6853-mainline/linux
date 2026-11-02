@@ -5,6 +5,7 @@
 // Author: Gene Chen <gene_chen@richtek.com>
 
 #include <linux/init.h>
+#include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -391,8 +392,8 @@ static int mt6360_regulator_irq_register(struct platform_device *pdev,
 		if (irq < 0)
 			continue;
 
-		ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, irq_desc->handler, 0,
-						irq_desc->name, rdev);
+		ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, irq_desc->handler,
+						IRQF_ONESHOT, irq_desc->name, rdev);
 		if (ret) {
 			dev_err(&pdev->dev, "Fail to request %s irq\n", irq_desc->name);
 			return ret;
@@ -434,11 +435,13 @@ static int mt6360_regulator_probe(struct platform_device *pdev)
 			return PTR_ERR(rdev);
 		}
 
-		ret = mt6360_regulator_irq_register(pdev, rdev, rdesc->irq_tables,
-						    rdesc->irq_table_size);
-		if (ret) {
-			dev_err(&pdev->dev, "Failed to register  %d regulator irqs\n", i);
-			return ret;
+		if (to_i2c_client(pdev->dev.parent)->irq > 0) {
+			ret = mt6360_regulator_irq_register(pdev, rdev, rdesc->irq_tables,
+							    rdesc->irq_table_size);
+			if (ret) {
+				dev_err(&pdev->dev, "Failed to register  %d regulator irqs\n", i);
+				return ret;
+			}
 		}
 	}
 

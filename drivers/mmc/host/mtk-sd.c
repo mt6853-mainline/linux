@@ -1681,10 +1681,12 @@ static int msdc_ops_switch_volt(struct mmc_host *mmc, struct mmc_ios *ios)
 		}
 
 		/* Apply different pinctrl settings for different signal voltage */
-		if (ios->signal_voltage == MMC_SIGNAL_VOLTAGE_180)
-			pinctrl_select_state(host->pinctrl, host->pins_uhs);
-		else
-			pinctrl_select_state(host->pinctrl, host->pins_default);
+		if (host->pinctrl) {
+			if (ios->signal_voltage == MMC_SIGNAL_VOLTAGE_180 && host->pins_uhs)
+				pinctrl_select_state(host->pinctrl, host->pins_uhs);
+			else if (host->pins_default)
+				pinctrl_select_state(host->pinctrl, host->pins_default);
+		}
 	}
 	return 0;
 }
@@ -3040,26 +3042,31 @@ static int msdc_drv_probe(struct platform_device *pdev)
 		return host->irq;
 
 	host->pinctrl = devm_pinctrl_get(&pdev->dev);
-	if (IS_ERR(host->pinctrl))
-		return dev_err_probe(&pdev->dev, PTR_ERR(host->pinctrl),
-				     "Cannot find pinctrl");
-
-	host->pins_default = pinctrl_lookup_state(host->pinctrl, "default");
-	if (IS_ERR(host->pins_default)) {
-		dev_err(&pdev->dev, "Cannot find pinctrl default!\n");
-		return PTR_ERR(host->pins_default);
+	if (IS_ERR(host->pinctrl)) {
+		ret = PTR_ERR(host->pinctrl);
+		if (ret != -ENODEV)
+			return dev_err_probe(&pdev->dev, ret, "Cannot find pinctrl");
+		host->pinctrl = NULL;
 	}
 
-	host->pins_uhs = pinctrl_lookup_state(host->pinctrl, "state_uhs");
-	if (IS_ERR(host->pins_uhs)) {
-		dev_err(&pdev->dev, "Cannot find pinctrl uhs!\n");
-		return PTR_ERR(host->pins_uhs);
+	if (host->pinctrl) {
+		host->pins_default = pinctrl_lookup_state(host->pinctrl, "default");
+		if (IS_ERR(host->pins_default)) {
+			dev_err(&pdev->dev, "Cannot find pinctrl default!\n");
+			return PTR_ERR(host->pins_default);
+		}
+
+		host->pins_uhs = pinctrl_lookup_state(host->pinctrl, "state_uhs");
+		if (IS_ERR(host->pins_uhs)) {
+			dev_err(&pdev->dev, "Cannot find pinctrl uhs!\n");
+			return PTR_ERR(host->pins_uhs);
+		}
 	}
 
 	/* Support for SDIO eint irq ? */
 	if ((mmc->pm_caps & MMC_PM_WAKE_SDIO_IRQ) && (mmc->pm_caps & MMC_PM_KEEP_POWER)) {
 		host->eint_irq = platform_get_irq_byname_optional(pdev, "sdio_wakeup");
-		if (host->eint_irq > 0) {
+		if (host->eint_irq > 0 && host->pinctrl) {
 			host->pins_eint = pinctrl_lookup_state(host->pinctrl, "state_eint");
 			if (IS_ERR(host->pins_eint)) {
 				dev_err(&pdev->dev, "Cannot find pinctrl eint!\n");

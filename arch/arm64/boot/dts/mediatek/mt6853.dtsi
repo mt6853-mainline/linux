@@ -588,5 +588,14 @@
 			#size-cells = <0>;
 			status = "disabled";
 		};
+
+		gce: mailbox@10228000 {
+			compatible = "mediatek,mt6853-gce", "mediatek,mt6779-gce";
+			reg = <0x0 0x10228000 0x0 0x4000>;
+			interrupts = <GIC_SPI 203 IRQ_TYPE_LEVEL_HIGH>;
+			#mbox-cells = <2>;
+			clocks = <&clk26m>;
+			clock-names = "gce";
+		};
 	};
 };

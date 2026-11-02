@@ -234,6 +234,15 @@
 			status = "disabled";
 		};
 
+		auxadc: adc@11001000 {
+			compatible = "mediatek,mt6853-auxadc", "mediatek,mt8173-auxadc";
+			reg = <0x0 0x11001000 0x0 0x1000>;
+			clocks = <&clk26m>;
+			clock-names = "main";
+			#io-channel-cells = <1>;
+			status = "disabled";
+		};
+
 		apuart0: serial@11002000 {
 			compatible = "mediatek,mt6577-uart";
 			reg = <0x0 0x11002000 0x0 0x1000>;

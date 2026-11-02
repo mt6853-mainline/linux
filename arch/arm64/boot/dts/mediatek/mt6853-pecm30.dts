@@ -248,6 +248,10 @@
 	status = "okay";
 };
 
+&auxadc {
+	status = "okay";
+};
+
 &watchdog {
 	status = "okay";
 };

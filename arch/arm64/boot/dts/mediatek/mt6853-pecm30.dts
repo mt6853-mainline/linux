@@ -252,6 +252,10 @@
 	status = "okay";
 };
 
+&pwm {
+	status = "okay";
+};
+
 &watchdog {
 	status = "okay";
 };

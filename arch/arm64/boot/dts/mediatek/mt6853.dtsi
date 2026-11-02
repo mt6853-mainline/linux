@@ -234,6 +234,20 @@
 			status = "disabled";
 		};
 
+		pwm: pwm@10048000 {
+			compatible = "mediatek,mt6853-pwm", "mediatek,mt8183-pwm";
+			reg = <0x0 0x10048000 0x0 0x1000>;
+			#pwm-cells = <2>;
+			interrupts = <GIC_SPI 210 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>,
+				 <&clk26m>, <&clk26m>,
+				 <&clk26m>, <&clk26m>;
+			clock-names = "top", "main",
+				      "pwm1", "pwm2",
+				      "pwm3", "pwm4";
+			status = "disabled";
+		};
+
 		auxadc: adc@11001000 {
 			compatible = "mediatek,mt6853-auxadc", "mediatek,mt8173-auxadc";
 			reg = <0x0 0x11001000 0x0 0x1000>;

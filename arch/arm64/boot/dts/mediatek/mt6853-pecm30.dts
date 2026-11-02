@@ -7,6 +7,7 @@
 
 /dts-v1/;
 #include "mt6853.dtsi"
+#include "mt6359.dtsi"
 
 / {
 	model = "OPPO A53 5G (PECM30)";
@@ -26,7 +27,7 @@
 		ranges;
 
 		stdout-path = "serial0:921600n1";
-		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused ramoops.mem_address=0x4d010000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000";
+		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused regulator_ignore_unused ramoops.mem_address=0x4d010000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000";
 
 		/*
 		 * Stock LK initializes the DSI panel at 1080x2400. In fastboot boot,
@@ -246,4 +247,68 @@
 	mediatek,force-device-mode;
 	vusb33-supply = <&reg_vusb33>;
 	status = "okay";
+};
+
+&pwrap {
+	status = "okay";
+};
+
+/*
+ * MT6359P Regulator Constraints for PECM30:
+ * Explicitly enforce Always-On and Boot-On on critical SoC power rails
+ * to prevent regulator core from turning them off during late init.
+ * Voltage limits are matched 1:1 against stock boot.dts.
+ */
+&mt6359_vcore_buck_reg {
+	regulator-min-microvolt = <506250>;
+	regulator-max-microvolt = <1300000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vproc2_buck_reg {
+	regulator-min-microvolt = <400000>;
+	regulator-max-microvolt = <1193750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vproc1_buck_reg {
+	regulator-min-microvolt = <400000>;
+	regulator-max-microvolt = <1193750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vsram_others_ldo_reg {
+	regulator-min-microvolt = <500000>;
+	regulator-max-microvolt = <1293750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_va09_ldo_reg {
+	regulator-min-microvolt = <800000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vbif28_ldo_reg {
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vemc_1_ldo_reg {
+	regulator-min-microvolt = <2500000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vufs_ldo_reg {
+	regulator-min-microvolt = <1700000>;
+	regulator-max-microvolt = <1900000>;
+	regulator-always-on;
+	regulator-boot-on;
 };

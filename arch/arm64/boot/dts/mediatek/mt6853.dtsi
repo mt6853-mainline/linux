@@ -211,6 +211,16 @@
 			reg = <0x0 0x1000b000 0x0 0x1000>;
 		};
 
+		pwrap: pwrap@10026000 {
+			compatible = "mediatek,mt6853-pwrap", "mediatek,mt6873-pwrap";
+			reg = <0x0 0x10026000 0x0 0x1000>;
+			reg-names = "pwrap";
+			interrupts = <GIC_SPI 220 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "spi", "wrap";
+			status = "disabled";
+		};
+
 		apuart0: serial@11002000 {
 			compatible = "mediatek,mt6577-uart";
 			reg = <0x0 0x11002000 0x0 0x1000>;

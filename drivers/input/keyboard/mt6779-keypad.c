@@ -241,6 +241,7 @@ static int mt6779_keypad_pdrv_probe(struct platform_device *pdev)
 
 static const struct of_device_id mt6779_keypad_of_match[] = {
 	{ .compatible = "mediatek,mt6779-keypad" },
+	{ .compatible = "mediatek,mt6853-keypad" },
 	{ .compatible = "mediatek,mt6873-keypad" },
 	{ /* sentinel */ }
 };

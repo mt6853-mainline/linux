@@ -6,6 +6,7 @@
  */
 
 /dts-v1/;
+#include <dt-bindings/input/input.h>
 #include "mt6853.dtsi"
 #include "mt6359.dtsi"
 
@@ -477,5 +478,14 @@
 
 &i2c7 {
 	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&keypad {
+	keypad,num-rows = <2>;
+	keypad,num-columns = <1>;
+	debounce-delay-ms = <32>;
+	mediatek,keys-per-group = <1>;
+	linux,keymap = <MATRIX_KEY(0x00, 0x00, KEY_VOLUMEUP)>;
 	status = "okay";
 };

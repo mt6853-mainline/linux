@@ -211,6 +211,15 @@
 			reg = <0x0 0x1000b000 0x0 0x1000>;
 		};
 
+		keypad: keypad@10010000 {
+			compatible = "mediatek,mt6853-keypad", "mediatek,mt6779-keypad";
+			reg = <0x0 0x10010000 0x0 0x1000>;
+			interrupts = <GIC_SPI 74 IRQ_TYPE_EDGE_FALLING>;
+			clocks = <&clk26m>;
+			clock-names = "kpd";
+			status = "disabled";
+		};
+
 		pwrap: pwrap@10026000 {
 			compatible = "mediatek,mt6853-pwrap", "mediatek,mt6873-pwrap";
 			reg = <0x0 0x10026000 0x0 0x1000>;

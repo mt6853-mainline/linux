@@ -711,9 +711,9 @@ static int mt6360_chg_irq_register(struct platform_device *pdev)
 	int i, ret;
 
 	for (i = 0; i < ARRAY_SIZE(irq_descs); i++) {
-		ret = platform_get_irq_byname(pdev, irq_descs[i].name);
+		ret = platform_get_irq_byname_optional(pdev, irq_descs[i].name);
 		if (ret < 0)
-			return ret;
+			continue;
 
 		ret = devm_request_threaded_irq(&pdev->dev, ret, NULL,
 						irq_descs[i].handler,

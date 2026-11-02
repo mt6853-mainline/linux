@@ -403,6 +403,71 @@
 &i2c5 {
 	clock-frequency = <400000>;
 	status = "okay";
+
+	pmic@34 {
+		compatible = "mediatek,mt6360";
+		reg = <0x34>;
+		status = "okay";
+
+		charger {
+			compatible = "mediatek,mt6360-chg";
+			richtek,vinovp-microvolt = <14500000>;
+		};
+
+		regulators {
+			buck1 {
+				regulator-name = "VMDLA";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1300000>;
+				regulator-always-on;
+			};
+
+			buck2 {
+				regulator-name = "VDRAM1";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1300000>;
+			};
+
+			ldo6 {
+				regulator-name = "VMDDR";
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-always-on;
+			};
+
+			ldo7 {
+				regulator-name = "VDRAM2";
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-always-on;
+			};
+
+			ldo1 {
+				regulator-name = "VFP";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			ldo2 {
+				regulator-name = "VTP";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+			};
+
+			ldo3 {
+				regulator-name = "VMC";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+				regulator-always-on;
+			};
+
+			ldo5 {
+				regulator-name = "VMCH";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+			};
+		};
+	};
 };
 
 &i2c6 {

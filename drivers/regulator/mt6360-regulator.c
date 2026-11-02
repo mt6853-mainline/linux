@@ -387,9 +387,9 @@ static int mt6360_regulator_irq_register(struct platform_device *pdev,
 	for (i = 0; i < tbl_size; i++) {
 		const struct mt6360_irq_mapping *irq_desc = tbls + i;
 
-		irq = platform_get_irq_byname(pdev, irq_desc->name);
+		irq = platform_get_irq_byname_optional(pdev, irq_desc->name);
 		if (irq < 0)
-			return irq;
+			continue;
 
 		ret = devm_request_threaded_irq(&pdev->dev, irq, NULL, irq_desc->handler, 0,
 						irq_desc->name, rdev);

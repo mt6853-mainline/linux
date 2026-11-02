@@ -563,17 +563,19 @@ static int mt6360_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	ret = devm_regmap_add_irq_chip(&client->dev, ddata->regmap, client->irq,
-				       0, 0, &mt6360_irq_chip,
-				       &ddata->irq_data);
-	if (ret) {
-		dev_err(&client->dev, "Failed to add Regmap IRQ Chip\n");
-		return ret;
+	if (client->irq > 0) {
+		ret = devm_regmap_add_irq_chip(&client->dev, ddata->regmap, client->irq,
+					       0, 0, &mt6360_irq_chip,
+					       &ddata->irq_data);
+		if (ret) {
+			dev_err(&client->dev, "Failed to add Regmap IRQ Chip\n");
+			return ret;
+		}
 	}
 
 	ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
 				   mt6360_devs, ARRAY_SIZE(mt6360_devs), NULL,
-				   0, regmap_irq_get_domain(ddata->irq_data));
+				   0, ddata->irq_data ? regmap_irq_get_domain(ddata->irq_data) : NULL);
 	if (ret) {
 		dev_err(&client->dev,
 			"Failed to register subordinate devices\n");

@@ -51,6 +51,24 @@
 		mmc0 = &mmc0;
 		mmc1 = &mmc1;
 		ufs0 = &ufshci;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c4;
+		i2c5 = &i2c5;
+		i2c6 = &i2c6;
+		i2c7 = &i2c7;
+		i2c8 = &i2c8;
+		i2c9 = &i2c9;
+		spi0 = &spi0;
+		spi1 = &spi1;
+		spi2 = &spi2;
+		spi3 = &spi3;
+		spi4 = &spi4;
+		spi5 = &spi5;
+		spi6 = &spi6;
+		spi7 = &spi7;
 	};
 
 	memory@40000000 {
@@ -320,5 +338,65 @@
 &ufshci {
 	vcc-supply = <&mt6359_vemc_1_ldo_reg>;
 	vccq2-supply = <&mt6359_vufs_ldo_reg>;
+	status = "okay";
+};
+
+&spmi {
+	status = "okay";
+
+	mt6315_3: pmic@3 {
+		compatible = "mediatek,mt6315-regulator";
+		reg = <0x3 0>;
+
+		regulators {
+			mt6315_3_vbuck1: vbuck1 {
+				regulator-name = "vproc_vpu";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			mt6315_3_vbuck3: vbuck3 {
+				regulator-name = "vproc_md";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			mt6315_3_vbuck4: vbuck4 {
+				regulator-name = "vproc_gpu";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+		};
+	};
+};
+
+&spi4 {
+	status = "okay";
+};
+
+&i2c5 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&i2c6 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&i2c7 {
+	clock-frequency = <400000>;
 	status = "okay";
 };

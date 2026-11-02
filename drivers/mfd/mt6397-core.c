@@ -384,13 +384,12 @@ static int mt6397_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, pmic);
 
-	pmic->irq = platform_get_irq(pdev, 0);
-	if (pmic->irq <= 0)
-		return pmic->irq;
-
-	ret = pmic_core->irq_init(pmic);
-	if (ret)
-		return ret;
+	pmic->irq = platform_get_irq_optional(pdev, 0);
+	if (pmic->irq > 0) {
+		ret = pmic_core->irq_init(pmic);
+		if (ret)
+			return ret;
+	}
 
 	ret = devm_mfd_add_devices(&pdev->dev, PLATFORM_DEVID_NONE,
 				   pmic_core->cells, pmic_core->cell_size,

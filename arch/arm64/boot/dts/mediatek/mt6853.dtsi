@@ -214,7 +214,7 @@
 		keypad: keypad@10010000 {
 			compatible = "mediatek,mt6853-keypad", "mediatek,mt6779-keypad";
 			reg = <0x0 0x10010000 0x0 0x1000>;
-			interrupts = <GIC_SPI 74 IRQ_TYPE_EDGE_FALLING>;
+			interrupts = <GIC_SPI 74 IRQ_TYPE_EDGE_RISING>;
 			clocks = <&clk26m>;
 			clock-names = "kpd";
 			status = "disabled";

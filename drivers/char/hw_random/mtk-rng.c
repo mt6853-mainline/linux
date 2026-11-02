@@ -264,7 +264,7 @@ static const struct dev_pm_ops mtk_rng_pm_ops = {
 #endif	/* CONFIG_PM */
 
 static const struct of_device_id mtk_rng_match[] = {
-	{ .compatible = "mediatek,mt6853-rng" },
+	{ .compatible = "mediatek,mt6853-rng", .data = (void *)MTK_RNG_SMC },
 	{ .compatible = "mediatek,mt7623-rng" },
 	{ .compatible = "mediatek,mt7981-rng", .data = (void *)MTK_RNG_SMC },
 	{ .compatible = "mediatek,mt7986-rng" },

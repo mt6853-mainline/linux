@@ -180,7 +180,8 @@ static int ufs_mtk_phy_probe(struct platform_device *pdev)
 }
 
 static const struct of_device_id ufs_mtk_phy_of_match[] = {
-	{.compatible = "mediatek,mt8183-ufsphy"},
+	{ .compatible = "mediatek,mt6853-ufsphy" },
+	{ .compatible = "mediatek,mt8183-ufsphy" },
 	{},
 };
 MODULE_DEVICE_TABLE(of, ufs_mtk_phy_of_match);

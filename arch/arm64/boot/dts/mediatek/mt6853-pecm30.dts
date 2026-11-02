@@ -455,14 +455,14 @@
 				regulator-max-microvolt = <3600000>;
 			};
 
-			ldo3 {
+			mt6360_ldo3: ldo3 {
 				regulator-name = "VMC";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <3600000>;
 				regulator-always-on;
 			};
 
-			ldo5 {
+			mt6360_ldo5: ldo5 {
 				regulator-name = "VMCH";
 				regulator-min-microvolt = <1200000>;
 				regulator-max-microvolt = <3600000>;
@@ -487,5 +487,26 @@
 	debounce-delay-ms = <32>;
 	mediatek,keys-per-group = <1>;
 	linux,keymap = <MATRIX_KEY(0x00, 0x00, KEY_VOLUMEUP)>;
+	status = "okay";
+};
+
+&mmc1 {
+	bus-width = <4>;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
+	vmmc-supply = <&mt6360_ldo5>;
+	vqmmc-supply = <&mt6360_ldo3>;
+	no-mmc;
+	no-sdio;
+	status = "okay";
+};
+
+&gpu {
+	mali-supply = <&mt6315_3_vbuck4>;
 	status = "okay";
 };

@@ -447,15 +447,21 @@
 
 		mmc0: mmc@11230000 {
 			compatible = "mediatek,mt6853-mmc", "mediatek,mt8183-mmc";
-			reg = <0x0 0x11230000 0x0 0x10000>;
+			reg = <0x0 0x11230000 0x0 0x1000>,
+			      <0x0 0x11f50000 0x0 0x1000>;
 			interrupts = <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "source", "hclk", "source_cg";
 			status = "disabled";
 		};
 
 		mmc1: mmc@11240000 {
 			compatible = "mediatek,mt6853-mmc", "mediatek,mt8183-mmc";
-			reg = <0x0 0x11240000 0x0 0x1000>;
+			reg = <0x0 0x11240000 0x0 0x1000>,
+			      <0x0 0x11c70000 0x0 0x1000>;
 			interrupts = <GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "source", "hclk", "source_cg";
 			status = "disabled";
 		};
 
@@ -614,6 +620,24 @@
 			#mbox-cells = <2>;
 			clocks = <&clk26m>;
 			clock-names = "gce";
+		};
+
+		efuse: efuse@11c10000 {
+			compatible = "mediatek,mt6853-efuse", "mediatek,efuse";
+			reg = <0x0 0x11c10000 0x0 0x1000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6853-mali", "arm,mali-valhall-jm";
+			reg = <0x0 0x13000000 0x0 0x4000>;
+			interrupts = <GIC_SPI 366 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 364 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&clk26m>;
+			status = "disabled";
 		};
 	};
 };

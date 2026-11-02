@@ -289,15 +289,19 @@
 		};
 
 		ufshci: ufs@11270000 {
-			compatible = "mediatek,mt6853-ufshci", "jedec,ufs-2.1";
+			compatible = "mediatek,mt6853-ufshci", "mediatek,mt8183-ufshci";
 			reg = <0x0 0x11270000 0x0 0x2300>;
 			interrupts = <GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>;
+			phys = <&ufsphy>;
+			mediatek,ufs-disable-mcq;
 			status = "disabled";
 		};
 
 		ufsphy: phy@11fa0000 {
-			compatible = "mediatek,mt6853-ufs-mphy", "mediatek,ufs-mphy";
+			compatible = "mediatek,mt6853-ufsphy", "mediatek,mt8183-ufsphy";
 			reg = <0x0 0x11fa0000 0x0 0xc000>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "unipro", "mp";
 			#phy-cells = <0>;
 			status = "disabled";
 		};

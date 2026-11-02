@@ -312,3 +312,13 @@
 	regulator-always-on;
 	regulator-boot-on;
 };
+
+&ufsphy {
+	status = "okay";
+};
+
+&ufshci {
+	vcc-supply = <&mt6359_vemc_1_ldo_reg>;
+	vccq2-supply = <&mt6359_vufs_ldo_reg>;
+	status = "okay";
+};

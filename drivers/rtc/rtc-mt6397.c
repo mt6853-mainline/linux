@@ -261,9 +261,7 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 
 	rtc->data = of_device_get_match_data(&pdev->dev);
 
-	rtc->irq = platform_get_irq(pdev, 0);
-	if (rtc->irq < 0)
-		return rtc->irq;
+	rtc->irq = platform_get_irq_optional(pdev, 0);
 
 	rtc->regmap = mt6397_chip->regmap;
 	mutex_init(&rtc->lock);
@@ -274,18 +272,19 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 	if (IS_ERR(rtc->rtc_dev))
 		return PTR_ERR(rtc->rtc_dev);
 
-	ret = devm_request_threaded_irq(&pdev->dev, rtc->irq, NULL,
-					mtk_rtc_irq_handler_thread,
-					IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
-					"mt6397-rtc", rtc);
-
-	if (ret) {
-		dev_err(&pdev->dev, "Failed to request alarm IRQ: %d: %d\n",
-			rtc->irq, ret);
-		return ret;
+	if (rtc->irq > 0) {
+		ret = devm_request_threaded_irq(&pdev->dev, rtc->irq, NULL,
+						mtk_rtc_irq_handler_thread,
+						IRQF_ONESHOT | IRQF_TRIGGER_HIGH,
+						"mt6397-rtc", rtc);
+		if (ret) {
+			dev_warn(&pdev->dev, "Failed to request alarm IRQ: %d (%d), continuing without alarm\n",
+				 rtc->irq, ret);
+			rtc->irq = -1;
+		} else {
+			device_init_wakeup(&pdev->dev, true);
+		}
 	}
-
-	device_init_wakeup(&pdev->dev, true);
 
 	rtc->rtc_dev->ops = &mtk_rtc_ops;
 	rtc->rtc_dev->range_min = RTC_TIMESTAMP_BEGIN_1900;
@@ -301,7 +300,7 @@ static int mt6397_rtc_suspend(struct device *dev)
 {
 	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev))
+	if (rtc->irq > 0 && device_may_wakeup(dev))
 		enable_irq_wake(rtc->irq);
 
 	return 0;
@@ -311,7 +310,7 @@ static int mt6397_rtc_resume(struct device *dev)
 {
 	struct mt6397_rtc *rtc = dev_get_drvdata(dev);
 
-	if (device_may_wakeup(dev))
+	if (rtc->irq > 0 && device_may_wakeup(dev))
 		disable_irq_wake(rtc->irq);
 
 	return 0;

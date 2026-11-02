@@ -49,6 +49,7 @@ static const struct ufs_dev_quirk ufs_mtk_dev_fixups[] = {
 };
 
 static const struct of_device_id ufs_mtk_of_match[] = {
+	{ .compatible = "mediatek,mt6853-ufshci" },
 	{ .compatible = "mediatek,mt8183-ufshci" },
 	{ .compatible = "mediatek,mt8195-ufshci" },
 	{},
@@ -1322,6 +1323,11 @@ static int ufs_mtk_init(struct ufs_hba *hba)
 	ufs_mtk_setup_clocks(hba, true, POST_CHANGE);
 
 	ufs_mtk_get_hw_ip_version(hba);
+
+	if (host->legacy_ip_ver) {
+		host->caps |= UFS_MTK_CAP_DISABLE_MCQ;
+		hba->quirks |= UFSHCD_QUIRK_BROKEN_LSDBS_CAP;
+	}
 
 	goto out;
 

@@ -221,6 +221,19 @@
 			status = "disabled";
 		};
 
+		spmi: spmi@10027000 {
+			compatible = "mediatek,mt6853-spmi", "mediatek,mt6873-spmi";
+			reg = <0x0 0x10027000 0x0 0x0d00>,
+			      <0x0 0x10029000 0x0 0x0100>;
+			reg-names = "pmif", "spmimst";
+			interrupts = <GIC_SPI 221 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "pmif_sys_ck", "pmif_tmr_ck", "spmimst_clk_mux";
+			#address-cells = <2>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		apuart0: serial@11002000 {
 			compatible = "mediatek,mt6577-uart";
 			reg = <0x0 0x11002000 0x0 0x1000>;
@@ -236,6 +249,94 @@
 			interrupts = <GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk13m>;
 			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		spi0: spi@1100a000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x1100a000 0x0 0x100>;
+			interrupts = <GIC_SPI 159 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi1: spi@11010000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x11010000 0x0 0x100>;
+			interrupts = <GIC_SPI 160 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi2: spi@11012000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x11012000 0x0 0x100>;
+			interrupts = <GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi3: spi@11013000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x11013000 0x0 0x100>;
+			interrupts = <GIC_SPI 162 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi4: spi@11018000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x11018000 0x0 0x100>;
+			interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi5: spi@11019000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x11019000 0x0 0x100>;
+			interrupts = <GIC_SPI 164 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi6: spi@1101d000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x1101d000 0x0 0x100>;
+			interrupts = <GIC_SPI 165 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		spi7: spi@1101e000 {
+			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
+			reg = <0x0 0x1101e000 0x0 0x100>;
+			interrupts = <GIC_SPI 166 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 
@@ -303,6 +404,136 @@
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "unipro", "mp";
 			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c0: i2c@11e00000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11e00000 0x0 0x1000>,
+			      <0x0 0x10217080 0x0 0x80>;
+			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c1: i2c@11d20000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d20000 0x0 0x1000>,
+			      <0x0 0x10217100 0x0 0x80>;
+			interrupts = <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c2: i2c@11d21000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d21000 0x0 0x1000>,
+			      <0x0 0x10217180 0x0 0x180>;
+			interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c3: i2c@11cb0000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11cb0000 0x0 0x1000>,
+			      <0x0 0x10217300 0x0 0x80>;
+			interrupts = <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c4: i2c@11d22000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d22000 0x0 0x1000>,
+			      <0x0 0x10217380 0x0 0x180>;
+			interrupts = <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c5: i2c@11d00000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d00000 0x0 0x1000>,
+			      <0x0 0x10217500 0x0 0x80>;
+			interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c6: i2c@11f00000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11f00000 0x0 0x1000>,
+			      <0x0 0x10217580 0x0 0x80>;
+			interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c7: i2c@11d01000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d01000 0x0 0x1000>,
+			      <0x0 0x10217600 0x0 0x180>;
+			interrupts = <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c8: i2c@11d02000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d02000 0x0 0x1000>,
+			      <0x0 0x10217780 0x0 0x180>;
+			interrupts = <GIC_SPI 120 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c9: i2c@11d03000 {
+			compatible = "mediatek,mt6853-i2c", "mediatek,mt8192-i2c";
+			reg = <0x0 0x11d03000 0x0 0x1000>,
+			      <0x0 0x10217900 0x0 0x180>;
+			interrupts = <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "dma";
+			clock-div = <5>;
+			#address-cells = <1>;
+			#size-cells = <0>;
 			status = "disabled";
 		};
 	};

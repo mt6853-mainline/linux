@@ -1,0 +1,444 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+
+#include <linux/backlight.h>
+#include <linux/delay.h>
+#include <linux/gpio/consumer.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/regulator/consumer.h>
+
+#include <drm/display/drm_dsc.h>
+#include <drm/drm_mipi_dsi.h>
+#include <drm/drm_modes.h>
+#include <drm/drm_panel.h>
+#include <drm/drm_probe_helper.h>
+
+struct boe_nt36672c {
+	struct drm_panel panel;
+	struct mipi_dsi_device *dsi;
+	struct drm_dsc_config dsc;
+	struct gpio_desc *reset_gpio;
+	struct regulator_bulk_data supplies[3];
+	/* Serialize backlight writes with panel initialization and power-off. */
+	struct mutex lock;
+	bool prepared;
+};
+
+static inline struct boe_nt36672c *to_boe_nt36672c(struct drm_panel *panel)
+{
+	return container_of(panel, struct boe_nt36672c, panel);
+}
+
+/*
+ * BOE table from PECM30 LK, SHA256
+ * 86516aa34719a3532b207cef8a8ec9dde2c0dd7b49aae143fa60eec07cd8b283,
+ * file offset 0xeab8c (80 entries). This is distinct from the JDI panel.
+ */
+static void boe_nt36672c_init(struct mipi_dsi_multi_context *ctx)
+{
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x23);
+	mipi_dsi_msleep(ctx, 1);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x00, 0x80);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x06, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x07, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x08, 0x02);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x09, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x10, 0x82);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x11, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x12, 0x95);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x15, 0x68);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x16, 0x0b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x30, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x31, 0xfd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x32, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x33, 0xf7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x34, 0xf4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x36, 0xed);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x37, 0xec);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x38, 0xeb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x39, 0xea);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3a, 0xe9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3b, 0xe8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3d, 0xe7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3f, 0xe6);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x40, 0xe5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x41, 0xe4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x45, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x46, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x47, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x48, 0xe8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x49, 0xe4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4a, 0xdc);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4b, 0xd7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4c, 0xd5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4d, 0xd3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4e, 0xd2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0xd0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x50, 0xce);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x51, 0xcd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x52, 0xcb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0xc6);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x54, 0xc3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa0, 0x11);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xf0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xd2, 0x52);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xb0, 0x00);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc0, 0x03);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc1, 0x89, 0x28, 0x00, 0x08, 0x00, 0xaa, 0x02, 0x0e,
+					 0x00, 0x2b, 0x00, 0x07, 0x0d, 0xb7, 0x0c, 0xb7);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc2, 0x1b, 0xa0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xe0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x82);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xf0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1c, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x33, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5a, 0x00);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xd0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x22);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x54, 0x02);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xc0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9c, 0x11);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9d, 0x11);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x24);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x55, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x11);
+	mipi_dsi_msleep(ctx, 10);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x29);
+	mipi_dsi_msleep(ctx, 70);
+}
+
+static void boe_nt36672c_off(struct mipi_dsi_multi_context *ctx)
+{
+	mipi_dsi_dcs_set_display_off_multi(ctx);
+	mipi_dsi_dcs_enter_sleep_mode_multi(ctx);
+	mipi_dsi_msleep(ctx, 120);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0x01);
+	mipi_dsi_msleep(ctx, 120);
+}
+
+static int boe_nt36672c_power_off(struct boe_nt36672c *ctx)
+{
+	int i, ret, error = 0;
+
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(2000, 3000);
+	for (i = ARRAY_SIZE(ctx->supplies) - 1; i >= 0; i--) {
+		ret = regulator_disable(ctx->supplies[i].consumer);
+		if (ret) {
+			dev_err(&ctx->dsi->dev, "Failed to disable %s: %d\n",
+				ctx->supplies[i].supply, ret);
+			if (!error)
+				error = ret;
+		}
+		usleep_range(2000, 3000);
+	}
+	return error;
+}
+
+static int boe_nt36672c_power_on(struct boe_nt36672c *ctx)
+{
+	unsigned int i;
+	int ret, error;
+
+	/* vddio, positive bias, then negative bias; do not enable in parallel. */
+	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+		ret = regulator_enable(ctx->supplies[i].consumer);
+		if (ret) {
+			while (i) {
+				i--;
+				error = regulator_disable(ctx->supplies[i].consumer);
+				if (error)
+					dev_err(&ctx->dsi->dev, "Failed to disable %s: %d\n",
+						ctx->supplies[i].supply, error);
+				usleep_range(2000, 3000);
+			}
+			return ret;
+		}
+		usleep_range(2000, 3000);
+	}
+	usleep_range(10000, 11000);
+
+	/* Physical reset levels from BOE LK: low, high, low, high. */
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(15000, 16000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	usleep_range(10000, 11000);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+	usleep_range(10000, 11000);
+
+	return 0;
+}
+
+static int boe_nt36672c_prepare(struct drm_panel *panel)
+{
+	struct boe_nt36672c *ctx = to_boe_nt36672c(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	u8 power_mode = 0;
+	int ret;
+
+	mutex_lock(&ctx->lock);
+	ret = boe_nt36672c_power_on(ctx);
+	if (ret)
+		goto unlock;
+
+	boe_nt36672c_init(&dsi_ctx);
+	ret = dsi_ctx.accum_err;
+	if (!ret) {
+		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &power_mode);
+		if (!ret && (power_mode & 0x9c) != 0x9c)
+			ret = -EIO;
+	}
+	if (ret)
+		boe_nt36672c_power_off(ctx);
+	else {
+		ctx->prepared = true;
+		dev_info(&ctx->dsi->dev, "BOE initialized, DCS power mode 0x%02x\n", power_mode);
+	}
+
+unlock:
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
+static int boe_nt36672c_unprepare(struct drm_panel *panel)
+{
+	struct boe_nt36672c *ctx = to_boe_nt36672c(panel);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	int ret;
+
+	mutex_lock(&ctx->lock);
+	ctx->prepared = false;
+	boe_nt36672c_off(&dsi_ctx);
+	if (dsi_ctx.accum_err)
+		dev_warn(&ctx->dsi->dev, "Failed to enter sleep: %d\n", dsi_ctx.accum_err);
+	ret = boe_nt36672c_power_off(ctx);
+	mutex_unlock(&ctx->lock);
+
+	return ret;
+}
+
+/* Project-20041 BOE default mode, with porches independently confirmed in LK. */
+static const struct drm_display_mode boe_nt36672c_mode = {
+	.clock = 326420,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 356,
+	.hsync_end = 1080 + 356 + 22,
+	.htotal = 1080 + 356 + 22 + 22,
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 1275,
+	.vsync_end = 2400 + 1275 + 10,
+	.vtotal = 2400 + 1275 + 10 + 10,
+	.width_mm = 68,
+	.height_mm = 150,
+	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
+};
+
+/* Same DSC and lane rate; the vendor 90 Hz mode only shortens VFP. */
+static const struct drm_display_mode boe_nt36672c_mode_90 = {
+	.clock = 326420,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 356,
+	.hsync_end = 1080 + 356 + 22,
+	.htotal = 1080 + 356 + 22 + 22,
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 48,
+	.vsync_end = 2400 + 48 + 10,
+	.vtotal = 2400 + 48 + 10 + 10,
+	.width_mm = 68,
+	.height_mm = 150,
+	.type = DRM_MODE_TYPE_DRIVER,
+};
+
+/*
+ * Keep the BOE decoder's DSC 1.1 parameters, rather than recomputing the
+ * standard 512-pixel transmit delay. The panel is programmed through C0/C1/C2
+ * in the init table; it does not need an additional standard PPS packet.
+ * RC thresholds and ranges match the vendor DSC encoder's 8-bpc defaults.
+ */
+static const struct drm_dsc_config boe_nt36672c_dsc = {
+	.dsc_version_major = 1,
+	.dsc_version_minor = 1,
+	.line_buf_depth = 9,
+	.bits_per_component = 8,
+	.convert_rgb = true,
+	.slice_count = 2,
+	.slice_width = 540,
+	.slice_height = 8,
+	.pic_width = 1080,
+	.pic_height = 2400,
+	.bits_per_pixel = 8 << 4,
+	.block_pred_enable = true,
+	.initial_xmit_delay = 170,
+	.initial_dec_delay = 526,
+	.initial_scale_value = 32,
+	.scale_increment_interval = 43,
+	.scale_decrement_interval = 7,
+	.first_line_bpg_offset = 12,
+	.nfl_bpg_offset = 3511,
+	.slice_bpg_offset = 3255,
+	.initial_offset = 6144,
+	.final_offset = 7072,
+	.flatness_min_qp = 3,
+	.flatness_max_qp = 12,
+	.rc_model_size = 8192,
+	.rc_edge_factor = 6,
+	.rc_quant_incr_limit0 = 11,
+	.rc_quant_incr_limit1 = 11,
+	.rc_tgt_offset_high = 3,
+	.rc_tgt_offset_low = 3,
+	.mux_word_size = 48,
+	.slice_chunk_size = 540,
+	.rc_buf_thresh = {
+		14, 28, 42, 56, 70, 84, 98, 105, 112, 119, 121, 123, 125, 126,
+	},
+	.rc_range_params = {
+		{ 0, 4, 2 }, { 0, 4, 0 }, { 1, 5, 0 }, { 1, 6, 62 },
+		{ 3, 7, 60 }, { 3, 7, 58 }, { 3, 7, 56 }, { 3, 8, 56 },
+		{ 3, 9, 56 }, { 3, 10, 54 }, { 5, 11, 54 }, { 5, 12, 52 },
+		{ 5, 13, 52 }, { 7, 13, 52 }, { 13, 15, 52 },
+	},
+};
+
+static int boe_nt36672c_get_modes(struct drm_panel *panel,
+				  struct drm_connector *connector)
+{
+	struct drm_display_mode *mode;
+	int count;
+
+	count = drm_connector_helper_get_modes_fixed(connector, &boe_nt36672c_mode);
+	mode = drm_mode_duplicate(connector->dev, &boe_nt36672c_mode_90);
+	if (!mode)
+		return count;
+
+	drm_mode_set_name(mode);
+	drm_mode_probed_add(connector, mode);
+	return count + 1;
+}
+
+static const struct drm_panel_funcs boe_nt36672c_panel_funcs = {
+	.prepare = boe_nt36672c_prepare,
+	.unprepare = boe_nt36672c_unprepare,
+	.get_modes = boe_nt36672c_get_modes,
+};
+
+static int boe_nt36672c_backlight_update(struct backlight_device *bl)
+{
+	struct boe_nt36672c *ctx = bl_get_data(bl);
+	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+	unsigned int brightness = backlight_get_brightness(bl);
+	int ret = 0;
+
+	mutex_lock(&ctx->lock);
+	if (ctx->prepared) {
+		mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xff, 0x10);
+		mipi_dsi_generic_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
+		ret = dsi_ctx.accum_err;
+		if (!ret)
+			ret = mipi_dsi_dcs_set_display_brightness_large(ctx->dsi, brightness);
+	}
+	mutex_unlock(&ctx->lock);
+	return ret;
+}
+
+static const struct backlight_ops boe_nt36672c_backlight_ops = {
+	.update_status = boe_nt36672c_backlight_update,
+};
+
+static int boe_nt36672c_probe(struct mipi_dsi_device *dsi)
+{
+	const struct backlight_properties props = {
+		.type = BACKLIGHT_RAW,
+		.max_brightness = 4095,
+		.brightness = 512,
+	};
+	struct device *dev = &dsi->dev;
+	struct boe_nt36672c *ctx;
+	int ret;
+
+	ctx = devm_drm_panel_alloc(dev, struct boe_nt36672c, panel,
+				   &boe_nt36672c_panel_funcs, DRM_MODE_CONNECTOR_DSI);
+	if (IS_ERR(ctx))
+		return PTR_ERR(ctx);
+
+	mutex_init(&ctx->lock);
+	ctx->dsi = dsi;
+	ctx->supplies[0].supply = "vddio";
+	ctx->supplies[1].supply = "vsp";
+	ctx->supplies[2].supply = "vsn";
+	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to get supplies\n");
+
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	if (IS_ERR(ctx->reset_gpio))
+		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "Failed to get reset GPIO\n");
+
+	dsi->lanes = 4;
+	dsi->format = MIPI_DSI_FMT_RGB888;
+	dsi->hs_rate = 1107000000;
+	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
+			  MIPI_DSI_MODE_LPM |
+			  MIPI_DSI_CLOCK_NON_CONTINUOUS;
+	ctx->dsc = boe_nt36672c_dsc;
+	dsi->dsc = &ctx->dsc;
+	mipi_dsi_set_drvdata(dsi, ctx);
+
+	ctx->panel.backlight =
+		devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+					       &boe_nt36672c_backlight_ops, &props);
+	if (IS_ERR(ctx->panel.backlight))
+		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
+				     "Failed to register DCS backlight\n");
+
+	ctx->panel.prepare_prev_first = true;
+	drm_panel_add(&ctx->panel);
+	ret = mipi_dsi_attach(dsi);
+	if (ret) {
+		drm_panel_remove(&ctx->panel);
+		return dev_err_probe(dev, ret, "Failed to attach to DSI host\n");
+	}
+	return 0;
+}
+
+static void boe_nt36672c_remove(struct mipi_dsi_device *dsi)
+{
+	struct boe_nt36672c *ctx = mipi_dsi_get_drvdata(dsi);
+
+	mipi_dsi_detach(dsi);
+	drm_panel_remove(&ctx->panel);
+}
+
+static const struct of_device_id boe_nt36672c_of_match[] = {
+	{ .compatible = "boe,nt36672c" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, boe_nt36672c_of_match);
+
+static struct mipi_dsi_driver boe_nt36672c_driver = {
+	.probe = boe_nt36672c_probe,
+	.remove = boe_nt36672c_remove,
+	.driver = {
+		.name = "panel-boe-nt36672c",
+		.of_match_table = boe_nt36672c_of_match,
+	},
+};
+module_mipi_dsi_driver(boe_nt36672c_driver);
+
+MODULE_AUTHOR("Osilvfe <osilvfe@gmail.com>");
+MODULE_DESCRIPTION("BOE NT36672C 1080x2400 DSC DSI panel");
+MODULE_LICENSE("GPL");

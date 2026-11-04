@@ -20,6 +20,7 @@
 
 #include "mt6735-pm-domains.h"
 #include "mt6795-pm-domains.h"
+#include "mt6853-pm-domains.h"
 #include "mt6858-pm-domains.h"
 #include "mt6893-pm-domains.h"
 #include "mt8167-pm-domains.h"
@@ -282,8 +283,10 @@ static int scpsys_bus_protect_enable(struct scpsys_domain *pd, u8 flags)
 
 static int scpsys_bus_protect_disable(struct scpsys_domain *pd, u8 flags)
 {
+	const struct scpsys_bus_prot_data *cfg = pd->data->bp_clr_cfg ?: pd->data->bp_cfg;
+
 	for (int i = SPM_MAX_BUS_PROT_DATA - 1; i >= 0; i--) {
-		const struct scpsys_bus_prot_data *bpd = &pd->data->bp_cfg[i];
+		const struct scpsys_bus_prot_data *bpd = &cfg[i];
 		int ret;
 
 		if (!bpd->bus_prot_set_clr_mask)
@@ -1288,6 +1291,10 @@ static const struct of_device_id scpsys_of_match[] = {
 	{
 		.compatible = "mediatek,mt6795-power-controller",
 		.data = &mt6795_scpsys_data,
+	},
+	{
+		.compatible = "mediatek,mt6853-power-controller",
+		.data = &mt6853_scpsys_data,
 	},
 	{
 		.compatible = "mediatek,mt6858-power-controller",

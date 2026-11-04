@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+
+#ifndef _DT_BINDINGS_POWER_MT6853_POWER_H
+#define _DT_BINDINGS_POWER_MT6853_POWER_H
+
+#define MT6853_POWER_DOMAIN_MFG0		0
+#define MT6853_POWER_DOMAIN_MFG1		1
+#define MT6853_POWER_DOMAIN_MFG2		2
+#define MT6853_POWER_DOMAIN_MFG3		3
+#define MT6853_POWER_DOMAIN_MFG5		4
+#define MT6853_POWER_DOMAIN_DISP		5
+
+#endif /* _DT_BINDINGS_POWER_MT6853_POWER_H */

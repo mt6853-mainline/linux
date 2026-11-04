@@ -71,6 +71,7 @@ enum scpsys_bus_prot_block {
 	BUS_PROT_BLOCK_CAM_SUB0,
 	BUS_PROT_BLOCK_IPE_SUB0,
 	BUS_PROT_BLOCK_VLP,
+	BUS_PROT_BLOCK_INFRA_BCRM,
 	BUS_PROT_BLOCK_COUNT,
 };
 
@@ -165,6 +166,8 @@ enum scpsys_mtcmos_type {
  * @caps: The flag for active wake-up action.
  * @rtff_type: The power domain RTFF HW type
  * @bp_cfg: bus protection configuration for any subsystem
+ * @bp_clr_cfg: optional SPM_MAX_BUS_PROT_DATA-entry release sequence, traversed
+ *              in reverse order; NULL uses bp_cfg
  */
 struct scpsys_domain_data {
 	const char *name;
@@ -178,6 +181,7 @@ struct scpsys_domain_data {
 	u16 caps;
 	enum scpsys_rtff_type rtff_type;
 	const struct scpsys_bus_prot_data bp_cfg[SPM_MAX_BUS_PROT_DATA];
+	const struct scpsys_bus_prot_data *bp_clr_cfg;
 	int pwr_sta_offs;
 	int pwr_sta2nd_offs;
 };

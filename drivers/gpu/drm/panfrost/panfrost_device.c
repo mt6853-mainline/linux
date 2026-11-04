@@ -428,6 +428,24 @@ void panfrost_device_reset(struct panfrost_device *pfdev, bool enable_job_int)
 		panfrost_jm_enable_interrupts(pfdev);
 }
 
+static int panfrost_runtime_clk_enable(struct panfrost_device *pfdev,
+				       struct clk *clk)
+{
+	if (pfdev->comp->pm_features & BIT(GPU_PM_CLK_UNPREPARE))
+		return clk_prepare_enable(clk);
+
+	return clk_enable(clk);
+}
+
+static void panfrost_runtime_clk_disable(struct panfrost_device *pfdev,
+					 struct clk *clk)
+{
+	if (pfdev->comp->pm_features & BIT(GPU_PM_CLK_UNPREPARE))
+		clk_disable_unprepare(clk);
+	else
+		clk_disable(clk);
+}
+
 static int panfrost_device_runtime_resume(struct device *dev)
 {
 	struct panfrost_device *pfdev = dev_get_drvdata(dev);
@@ -438,15 +456,15 @@ static int panfrost_device_runtime_resume(struct device *dev)
 		if (ret)
 			return ret;
 
-		ret = clk_enable(pfdev->clock);
+		ret = panfrost_runtime_clk_enable(pfdev, pfdev->clock);
 		if (ret)
 			goto err_clk;
 
-		ret = clk_enable(pfdev->bus_clock);
+		ret = panfrost_runtime_clk_enable(pfdev, pfdev->bus_clock);
 		if (ret)
 			goto err_bus_clk;
 
-		ret = clk_enable(pfdev->bus_ace_clock);
+		ret = panfrost_runtime_clk_enable(pfdev, pfdev->bus_ace_clock);
 		if (ret)
 			goto err_bus_ace_clk;
 	}
@@ -458,10 +476,10 @@ static int panfrost_device_runtime_resume(struct device *dev)
 
 err_bus_ace_clk:
 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT))
-		clk_disable(pfdev->bus_clock);
+		panfrost_runtime_clk_disable(pfdev, pfdev->bus_clock);
 err_bus_clk:
 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT))
-		clk_disable(pfdev->clock);
+		panfrost_runtime_clk_disable(pfdev, pfdev->clock);
 err_clk:
 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT))
 		reset_control_assert(pfdev->rstc);
@@ -482,9 +500,9 @@ static int panfrost_device_runtime_suspend(struct device *dev)
 	panfrost_gpu_power_off(pfdev);
 
 	if (pfdev->comp->pm_features & BIT(GPU_PM_RT)) {
-		clk_disable(pfdev->bus_ace_clock);
-		clk_disable(pfdev->bus_clock);
-		clk_disable(pfdev->clock);
+		panfrost_runtime_clk_disable(pfdev, pfdev->bus_ace_clock);
+		panfrost_runtime_clk_disable(pfdev, pfdev->bus_clock);
+		panfrost_runtime_clk_disable(pfdev, pfdev->clock);
 		reset_control_assert(pfdev->rstc);
 	}
 

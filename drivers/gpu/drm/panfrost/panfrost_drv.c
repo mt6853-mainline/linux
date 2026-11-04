@@ -1121,8 +1121,10 @@ static const struct panfrost_compatible mediatek_mt8183_b_data = {
 static const struct panfrost_compatible mediatek_mt6853_data = {
 	.num_supplies = ARRAY_SIZE(default_supplies) - 1,
 	.supply_names = default_supplies,
-	.num_pm_domains = 1,
-	.pm_domain_names = NULL,
+	.num_pm_domains = 3,
+	.pm_domain_names = mediatek_pm_domains,
+	/* MFG0 is held by the clock provider while its clock stays prepared. */
+	.pm_features = BIT(GPU_PM_RT) | BIT(GPU_PM_CLK_UNPREPARE),
 	.gpu_quirks = BIT(GPU_QUIRK_FORCE_AARCH64_PGTABLE),
 };
 

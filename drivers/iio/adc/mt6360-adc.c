@@ -153,10 +153,12 @@ static int mt6360_adc_read_scale(struct mt6360_adc_data *mad, int channel, int *
 	case MT6360_CHAN_VREF_TS:
 	case MT6360_CHAN_TS:
 		*val = 1250;
-		return IIO_VAL_INT;
+		*val2 = 1000;
+		return IIO_VAL_FRACTIONAL;
 	case MT6360_CHAN_VBUSDIV5:
 		*val = 6250;
-		return IIO_VAL_INT;
+		*val2 = 1000;
+		return IIO_VAL_FRACTIONAL;
 	case MT6360_CHAN_VBUSDIV2:
 	case MT6360_CHAN_IBUS:
 	case MT6360_CHAN_IBAT:
@@ -174,19 +176,26 @@ static int mt6360_adc_read_scale(struct mt6360_adc_data *mad, int channel, int *
 				*val = 1900;
 		}
 
-		return IIO_VAL_INT;
-	case MT6360_CHAN_TEMP_JC:
-		*val = 105;
-		*val2 = 100;
+		*val2 = 1000;
 		return IIO_VAL_FRACTIONAL;
+	case MT6360_CHAN_TEMP_JC:
+		*val = 1050;
+		return IIO_VAL_INT;
 	}
 
 	return -EINVAL;
 }
 
-static int mt6360_adc_read_offset(struct mt6360_adc_data *mad, int channel, int *val)
+static int mt6360_adc_read_offset(struct mt6360_adc_data *mad, int channel, int *val, int *val2)
 {
-	*val = (channel == MT6360_CHAN_TEMP_JC) ? -80 : 0;
+	if (channel == MT6360_CHAN_TEMP_JC) {
+		/* T[mC] = raw * 1050 - 80000; offset is applied before scale. */
+		*val = -1600;
+		*val2 = 21;
+		return IIO_VAL_FRACTIONAL;
+	}
+
+	*val = 0;
 	return IIO_VAL_INT;
 }
 
@@ -201,7 +210,7 @@ static int mt6360_adc_read_raw(struct iio_dev *iio_dev, const struct iio_chan_sp
 	case IIO_CHAN_INFO_SCALE:
 		return mt6360_adc_read_scale(mad, chan->channel, val, val2);
 	case IIO_CHAN_INFO_OFFSET:
-		return mt6360_adc_read_offset(mad, chan->channel, val);
+		return mt6360_adc_read_offset(mad, chan->channel, val, val2);
 	}
 
 	return -EINVAL;

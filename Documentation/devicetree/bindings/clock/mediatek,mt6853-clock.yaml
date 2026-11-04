@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+# Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/clock/mediatek,mt6853-clock.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6853 GPU and SPI clock controllers
+
+maintainers:
+  - Osilvfe <osilvfe@gmail.com>
+
+description: |
+  APMIXEDSYS supplies the GPU PLL and shared reference PLLs. TOPCKGEN
+  selects the GPU and SPI sources. MFGSYS gates the GPU clock and INFRACFG
+  gates the SPI controllers. Clock identifiers
+  are defined in dt-bindings/clock/mt6853-clk.h.
+
+properties:
+  compatible:
+    items:
+      - enum:
+          - mediatek,mt6853-apmixedsys
+          - mediatek,mt6853-topckgen
+          - mediatek,mt6853-mfgsys
+          - mediatek,mt6853-infracfg
+      - const: syscon
+
+  reg:
+    maxItems: 1
+
+  '#clock-cells':
+    const: 1
+
+  power-domains:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - '#clock-cells'
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6853-mfgsys
+    then:
+      required:
+        - power-domains
+    else:
+      properties:
+        power-domains: false
+
+additionalProperties: false
+
+examples:
+  - |
+    clock-controller@13fbf000 {
+        compatible = "mediatek,mt6853-mfgsys", "syscon";
+        reg = <0x13fbf000 0x1000>;
+        #clock-cells = <1>;
+        power-domains = <&spm 0>;
+    };

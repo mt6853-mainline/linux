@@ -653,6 +653,38 @@ config COMMON_CLK_MT8183_VENCSYS
 	help
 	  This driver supports MediaTek MT8183 vencsys clocks.
 
+config COMMON_CLK_MT6853_GPU
+	bool "GPU PLL driver for MediaTek MT6853"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  Support the MFGPLL on MT6853.
+	  Shared system PLLs are read-only until their other consumers are ported.
+
+config COMMON_CLK_MT6853_MFGCFG
+	tristate "GPU source and gate clocks for MediaTek MT6853"
+	depends on COMMON_CLK_MT6853_GPU
+	default COMMON_CLK_MT6853_GPU
+	help
+	  Support the GPU and SPI source muxes and the MFG gate on MT6853.
+
+config COMMON_CLK_MT6853_INFRA
+	tristate "Infrastructure SPI clocks for MediaTek MT6853"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  Support the infrastructure gates for the eight MT6853 SPI controllers.
+
+config COMMON_CLK_MT6853_MMSYS
+	tristate "Clock driver for MediaTek MT6853 mmsys"
+	depends on ARM64 || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  This driver supports MediaTek MT6853 multimedia clocks.
+
 config COMMON_CLK_MT8186
 	tristate "Clock driver for MediaTek MT8186"
 	depends on ARM64 || COMPILE_TEST

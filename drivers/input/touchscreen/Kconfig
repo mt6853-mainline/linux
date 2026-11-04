@@ -691,6 +691,19 @@ config TOUCHSCREEN_MTOUCH
 	  To compile this driver as a module, choose M here: the
 	  module will be called mtouch.
 
+config TOUCHSCREEN_NOVATEK_NT36672C_SPI
+	tristate "Novatek NT36672C SPI no-flash touchscreen"
+	depends on SPI_MASTER && OF && DRM_PANEL
+	select FW_LOADER
+	help
+	  Say Y here for the SPI NT36672C touchscreen used with in-cell panels.
+	  Firmware is downloaded into SRAM on each start and checked with the
+	  controller's hardware CRC engine. A firmware-name and panel reference
+	  must be supplied by the device tree.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called novatek-nt36672c-spi.
+
 config TOUCHSCREEN_NOVATEK_NVT_TS
 	tristate "Novatek NT11205 touchscreen support"
 	depends on I2C

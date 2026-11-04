@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/input/touchscreen/novatek,nt36672c-ts.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Novatek NT36672C SPI no-flash touchscreen
+
+maintainers:
+  - Osilvfe <osilvfe@gmail.com>
+
+description: |
+  In-cell touchscreen with volatile firmware loaded into SRAM over SPI.
+  The firmware must match the physical touch module and panel. The panel
+  reference sequences touch operation after panel preparation and before
+  panel power-down. Supplies can be omitted when externally managed.
+
+allOf:
+  - $ref: touchscreen.yaml#
+  - $ref: /schemas/spi/spi-peripheral-props.yaml#
+
+properties:
+  compatible:
+    const: novatek,nt36672c-ts
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+
+  reset-gpios:
+    maxItems: 1
+    description: Active-low touch reset signal.
+
+  spi-max-frequency:
+    minimum: 1
+    maximum: 9600000
+
+  spi-cpha: false
+  spi-cpol: false
+  spi-cs-high: false
+  spi-3wire: false
+
+  spi-rx-bus-width:
+    const: 1
+
+  spi-tx-bus-width:
+    const: 1
+
+  firmware-name:
+    maxItems: 1
+
+  panel: true
+
+  vcc-supply: true
+  iovcc-supply: true
+
+  touchscreen-size-x:
+    minimum: 1
+    maximum: 4096
+
+  touchscreen-size-y:
+    minimum: 1
+    maximum: 4096
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - reset-gpios
+  - spi-max-frequency
+  - firmware-name
+  - panel
+  - touchscreen-size-x
+  - touchscreen-size-y
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    spi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        touchscreen@0 {
+            compatible = "novatek,nt36672c-ts";
+            reg = <0>;
+            spi-max-frequency = <9600000>;
+            interrupt-parent = <&pio>;
+            interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+            reset-gpios = <&pio 43 GPIO_ACTIVE_LOW>;
+            firmware-name = "tp/20041/FW_NF_NT36672C_BOE.img";
+            panel = <&panel>;
+            touchscreen-size-x = <1080>;
+            touchscreen-size-y = <2400>;
+        };
+    };

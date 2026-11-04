@@ -385,6 +385,9 @@ static int mt6397_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, pmic);
 
 	pmic->irq = platform_get_irq_optional(pdev, 0);
+	if (pmic->irq == -EPROBE_DEFER)
+		return pmic->irq;
+
 	if (pmic->irq > 0) {
 		ret = pmic_core->irq_init(pmic);
 		if (ret)

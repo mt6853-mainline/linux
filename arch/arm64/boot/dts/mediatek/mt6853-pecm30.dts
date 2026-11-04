@@ -1,18 +1,33 @@
-// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
 /*
  * Device Tree Source for OPPO PECM30 (MT6853 / Dimensity 720)
- *
- * Copyright (c) 2026 Antigravity & contributors
  */
 
 /dts-v1/;
 #include <dt-bindings/input/input.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
 #include "mt6853.dtsi"
 #include "mt6359.dtsi"
 
 / {
 	model = "OPPO A53 5G (PECM30)";
 	compatible = "oppo,pecm30", "mediatek,mt6853";
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&volume_down_pins>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pio 80 GPIO_ACTIVE_LOW>;
+			debounce-interval = <32>;
+			wakeup-source;
+		};
+	};
 
 	reg_vusb33: regulator-vusb33 {
 		compatible = "regulator-fixed";
@@ -23,27 +38,37 @@
 	};
 
 	chosen {
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
 		stdout-path = "serial0:921600n1";
-		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused regulator_ignore_unused ramoops.mem_address=0x4d010000 ramoops.mem_size=0xe0000 ramoops.console_size=0x40000 ramoops.pmsg_size=0x10000";
+		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused regulator_ignore_unused";
+	};
 
-		/*
-		 * Stock LK initializes the DSI panel at 1080x2400. In fastboot boot,
-		 * LK leaves Buffer 1 (0x7ac06000) active after video_puts().
-		 * simple-framebuffer binds to this region providing fbcon direct console.
-		 */
-		framebuffer: framebuffer@7ac06000 {
-			compatible = "simple-framebuffer";
-			reg = <0x0 0x7ac06000 0x0 (1088 * 2400 * 4)>;
-			width = <1080>;
-			height = <2400>;
-			stride = <4320>;
-			format = "a8r8g8b8";
-			status = "okay";
-		};
+	/*
+	 * Native DRM currently retains LK's panel rails. Replace these with
+	 * the physical I/O supply and OCP2130 once full power cycling is ready.
+	 */
+	panel_io: regulator-panel-io {
+		compatible = "regulator-fixed";
+		regulator-name = "lk-panel-io";
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	panel_pos: regulator-panel-pos {
+		compatible = "regulator-fixed";
+		regulator-name = "lk-panel-bias-positive";
+		gpio = <&pio 137 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	panel_neg: regulator-panel-neg {
+		compatible = "regulator-fixed";
+		regulator-name = "lk-panel-bias-negative";
+		gpio = <&pio 138 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
 	};
 
 	aliases {
@@ -98,7 +123,9 @@
 		ramoops: ramoops@4d010000 {
 			compatible = "ramoops";
 			reg = <0x0 0x4d010000 0x0 0xe0000>;
+			record-size = <0x1000>;
 			console-size = <0x40000>;
+			ftrace-size = <0x1000>;
 			pmsg-size = <0x10000>;
 			no-map;
 		};
@@ -280,6 +307,74 @@
 	status = "okay";
 };
 
+&pmic {
+	/* Internal PMIC interrupt line, represented by virtual GPIO208. */
+	interrupt-parent = <&pio>;
+	interrupts = <118 IRQ_TYPE_LEVEL_HIGH>;
+
+	keys {
+		compatible = "mediatek,mt6359p-keys", "mediatek,mt6359-keys";
+
+		power {
+			linux,keycodes = <KEY_POWER>;
+			wakeup-source;
+		};
+
+		home {
+			linux,keycodes = <KEY_VOLUMEUP>;
+			wakeup-source;
+		};
+	};
+};
+
+&pio {
+	touch_spi_pins: touch-spi-pins {
+		pins-miso {
+			pinmux = <(MTK_PIN_NO(12) | 2)>;
+			input-enable;
+			drive-strength = <10>;
+		};
+
+		pins-output {
+			pinmux = <(MTK_PIN_NO(13) | 2)>,
+				 <(MTK_PIN_NO(97) | 2)>,
+				 <(MTK_PIN_NO(98) | 2)>;
+			/* Stock raw drive code 4, DRV_GRP4: (4 + 1) * 2 mA. */
+			drive-strength = <10>;
+		};
+	};
+
+	touch_irq_pins: touch-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(14) | 0)>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	touch_reset_pins: touch-reset-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(43) | 0)>;
+		};
+	};
+
+	mt6360_irq_pins: mt6360-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(10) | 0)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+
+	volume_down_pins: volume-down-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(80) | 0)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+};
+
 /*
  * MT6359P Regulator Constraints for PECM30:
  * Explicitly enforce Always-On and Boot-On on critical SoC power rails
@@ -392,12 +487,32 @@
 };
 
 &spi4 {
-	status = "okay";
+	/*
+	 * BOE NT36672C no-flash touchscreen, CS0, mode 0, max 9.6 MHz.
+	 * IRQ: GPIO14 falling edge; reset: GPIO43 active low.
+	 * Enable after real SPI clocks, supply mapping and hardware validation.
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&touch_spi_pins>;
+	status = "disabled";
 
-	spidev@0 {
-		compatible = "rohm,dh2228fv";
+	touchscreen@0 {
+		compatible = "novatek,nt36672c-ts";
 		reg = <0>;
-		spi-max-frequency = <10000000>;
+		spi-max-frequency = <9600000>;
+		/* Stock 25 source cycles at 109.2 MHz, rounded up. */
+		spi-cs-setup-delay-ns = <250>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_pins &touch_reset_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 43 GPIO_ACTIVE_LOW>;
+		firmware-name = "tp/20041/FW_NF_NT36672C_BOE.img";
+		panel = <&panel>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		/* Rails currently inherited from LK; do not invent PMIC supplies. */
+		status = "disabled";
 	};
 };
 
@@ -408,7 +523,19 @@
 	pmic@34 {
 		compatible = "mediatek,mt6360";
 		reg = <0x34>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mt6360_irq_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "IRQB";
+		interrupt-controller;
+		#interrupt-cells = <1>;
 		status = "okay";
+
+		mt6360_adc: adc {
+			compatible = "mediatek,mt6360-adc";
+			#io-channel-cells = <1>;
+		};
 
 		charger {
 			compatible = "mediatek,mt6360-chg";
@@ -483,12 +610,8 @@
 };
 
 &keypad {
-	keypad,num-rows = <2>;
-	keypad,num-columns = <1>;
-	debounce-delay-ms = <32>;
-	mediatek,keys-per-group = <1>;
-	linux,keymap = <MATRIX_KEY(0x00, 0x00, KEY_VOLUMEUP)>;
-	status = "okay";
+	/* PECM30 uses PMIC keys and GPIO80, not the keypad matrix. */
+	status = "disabled";
 };
 
 &mmc1 {
@@ -508,7 +631,88 @@
 };
 
 &gpu {
-	mali-supply = <&mt6315_3_vbuck4>;
-	/* Pending MT6853 SPM/SCPSYS MFG power-domain implementation */
+	mali-supply = <&mt6359_vproc1_buck_reg>;
+	/* Enable after fixed-rate Panfrost tests; paired-rail DVFS is pending. */
 	status = "disabled";
+};
+
+&dsi0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel: panel@0 {
+		compatible = "boe,nt36672c";
+		reg = <0>;
+		reset-gpios = <&pio 86 GPIO_ACTIVE_LOW>;
+		vddio-supply = <&panel_io>;
+		vsp-supply = <&panel_pos>;
+		vsn-supply = <&panel_neg>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+};
+
+&dsi0_out {
+	remote-endpoint = <&panel_in>;
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&mmsys {
+	status = "okay";
+};
+
+&mutex {
+	status = "okay";
+};
+
+&ovl0 {
+	status = "okay";
+};
+
+&ovl_2l0 {
+	status = "disabled";
+};
+
+&rdma0 {
+	status = "okay";
+};
+
+&color0 {
+	status = "okay";
+};
+
+&ccorr0 {
+	status = "okay";
+};
+
+&ccorr1 {
+	status = "okay";
+};
+
+&aal0 {
+	status = "okay";
+};
+
+&gamma0 {
+	status = "okay";
+};
+
+&postmask0 {
+	status = "okay";
+};
+
+&dither0 {
+	status = "okay";
+};
+
+&dsc0 {
+	status = "okay";
 };

@@ -1,19 +1,25 @@
-// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
 /*
  * Device Tree Source for MediaTek MT6853 SoC
- *
- * Copyright (c) 2026 Antigravity & contributors
  */
 
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
+#include <dt-bindings/clock/mt6853-clk.h>
+#include <dt-bindings/power/mediatek,mt6853-power.h>
 
 / {
 	compatible = "mediatek,mt6853";
 	interrupt-parent = <&gic>;
 	#address-cells = <2>;
 	#size-cells = <2>;
+
+	aliases {
+		ccorr0 = &ccorr0;
+		ccorr1 = &ccorr1;
+	};
 
 	cpus {
 		#address-cells = <1>;
@@ -162,6 +168,13 @@
 		clock-output-names = "clk13m";
 	};
 
+	top_disp: clock-top-disp {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <312000000>;
+		clock-output-names = "top_disp";
+	};
+
 	soc {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -180,19 +193,92 @@
 			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_LOW>;
 		};
 
-		topckgen: syscon@10000000 {
+		topckgen: clock-controller@10000000 {
 			compatible = "mediatek,mt6853-topckgen", "syscon";
 			reg = <0x0 0x10000000 0x0 0x1000>;
+			#clock-cells = <1>;
+			status = "disabled";
 		};
 
 		infracfg: syscon@10001000 {
 			compatible = "mediatek,mt6853-infracfg", "syscon";
 			reg = <0x0 0x10001000 0x0 0x1000>;
+			#clock-cells = <1>;
 		};
 
 		pericfg: syscon@10003000 {
 			compatible = "mediatek,mt6853-pericfg", "syscon";
 			reg = <0x0 0x10003000 0x0 0x1000>;
+		};
+
+		pio: pinctrl@10005000 {
+			compatible = "mediatek,mt6853-pinctrl";
+			reg = <0x0 0x10005000 0x0 0x1000>,
+			      <0x0 0x11c30000 0x0 0x1000>,
+			      <0x0 0x11c20000 0x0 0x1000>,
+			      <0x0 0x11d10000 0x0 0x1000>,
+			      <0x0 0x11d30000 0x0 0x1000>,
+			      <0x0 0x11d40000 0x0 0x1000>,
+			      <0x0 0x11e20000 0x0 0x1000>,
+			      <0x0 0x11ea0000 0x0 0x1000>,
+			      <0x0 0x11f30000 0x0 0x1000>,
+			      <0x0 0x1000b000 0x0 0x1000>;
+			reg-names = "iocfg0", "iocfg_rb", "iocfg_rm", "iocfg_bm",
+				    "iocfg_bl", "iocfg_br", "iocfg_lm", "iocfg_rt",
+				    "iocfg_tl", "eint";
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 203>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			interrupts = <GIC_SPI 212 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		scpsys: syscon@10006000 {
+			compatible = "mediatek,mt6853-scpsys", "syscon", "simple-mfd";
+			reg = <0x0 0x10006000 0x0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6853-power-controller";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+				access-controllers = <&infracfg>, <&infra_bcrm>;
+
+				mfg0: power-domain@MT6853_POWER_DOMAIN_MFG0 {
+					reg = <MT6853_POWER_DOMAIN_MFG0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#power-domain-cells = <1>;
+
+					mfg1: power-domain@MT6853_POWER_DOMAIN_MFG1 {
+						reg = <MT6853_POWER_DOMAIN_MFG1>;
+						#address-cells = <1>;
+						#size-cells = <0>;
+						#power-domain-cells = <1>;
+
+						power-domain@MT6853_POWER_DOMAIN_MFG2 {
+							reg = <MT6853_POWER_DOMAIN_MFG2>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6853_POWER_DOMAIN_MFG3 {
+							reg = <MT6853_POWER_DOMAIN_MFG3>;
+							#power-domain-cells = <0>;
+						};
+
+						power-domain@MT6853_POWER_DOMAIN_MFG5 {
+							reg = <MT6853_POWER_DOMAIN_MFG5>;
+							#power-domain-cells = <0>;
+						};
+					};
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_DISP {
+					reg = <MT6853_POWER_DOMAIN_DISP>;
+					#power-domain-cells = <0>;
+				};
+			};
 		};
 
 		watchdog: watchdog@10007000 {
@@ -203,12 +289,12 @@
 			status = "okay";
 		};
 
-		sysirq: interrupt-controller@1000b000 {
+		sysirq: interrupt-controller@c53d668 {
 			compatible = "mediatek,mt6577-sysirq";
 			interrupt-controller;
 			#interrupt-cells = <3>;
 			interrupt-parent = <&gic>;
-			reg = <0x0 0x1000b000 0x0 0x1000>;
+			reg = <0x0 0x0c53d668 0x0 0x100>;
 		};
 
 		keypad: keypad@10010000 {
@@ -273,6 +359,11 @@
 			clocks = <&clk26m>;
 			clock-names = "rng";
 			status = "okay";
+		};
+
+		infra_bcrm: syscon@10215000 {
+			compatible = "mediatek,mt6853-infra-bcrm", "syscon";
+			reg = <0x0 0x10215000 0x0 0x1000>;
 		};
 
 		apdma: dma-controller@10217a80 {
@@ -366,7 +457,9 @@
 			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
 			reg = <0x0 0x11018000 0x0 0x100>;
 			interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clocks = <&topckgen CLK_TOP_MAINPLL_D5_D4>,
+				 <&topckgen CLK_TOP_SPI_SEL>,
+				 <&infracfg CLK_INFRA_SPI4>;
 			clock-names = "parent-clk", "sel-clk", "spi-clk";
 			mediatek,pad-select = <0>;
 			#address-cells = <1>;
@@ -629,6 +722,13 @@
 			#size-cells = <1>;
 		};
 
+		apmixedsys: clock-controller@1000c000 {
+			compatible = "mediatek,mt6853-apmixedsys", "syscon";
+			reg = <0x0 0x1000c000 0x0 0xe00>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
 		gpu: gpu@13000000 {
 			compatible = "mediatek,mt6853-mali", "arm,mali-valhall-jm";
 			reg = <0x0 0x13000000 0x0 0x4000>;
@@ -636,8 +736,156 @@
 				     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH>,
 				     <GIC_SPI 364 IRQ_TYPE_LEVEL_HIGH>;
 			interrupt-names = "job", "mmu", "gpu";
-			clocks = <&clk26m>;
+			clocks = <&mfgcfg CLK_MFG_BG3D>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_MFG2>,
+					<&spm MT6853_POWER_DOMAIN_MFG3>,
+					<&spm MT6853_POWER_DOMAIN_MFG5>;
+			power-domain-names = "core0", "core1", "core2";
 			status = "disabled";
+		};
+
+		mfgcfg: clock-controller@13fbf000 {
+			compatible = "mediatek,mt6853-mfgsys", "syscon";
+			reg = <0x0 0x13fbf000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_MFG0>;
+			status = "disabled";
+		};
+
+		mipi_tx0: dsi-phy@11e50000 {
+			compatible = "mediatek,mt6853-mipi-tx";
+			reg = <0x0 0x11e50000 0x0 0x1000>;
+			clocks = <&clk26m>;
+			clock-output-names = "mipi_tx0_pll";
+			#clock-cells = <0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		mmsys: syscon@14000000 {
+			compatible = "mediatek,mt6853-mmsys", "syscon";
+			reg = <0x0 0x14000000 0x0 0x1000>;
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		mutex: mutex@14001000 {
+			compatible = "mediatek,mt6853-disp-mutex";
+			reg = <0x0 0x14001000 0x0 0x1000>;
+			interrupts = <GIC_SPI 253 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		ovl0: ovl@14005000 {
+			compatible = "mediatek,mt6853-disp-ovl", "mediatek,mt8192-disp-ovl";
+			reg = <0x0 0x14005000 0x0 0x1000>;
+			interrupts = <GIC_SPI 255 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_OVL0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		ovl_2l0: ovl@14006000 {
+			compatible = "mediatek,mt6853-disp-ovl-2l", "mediatek,mt8192-disp-ovl-2l";
+			reg = <0x0 0x14006000 0x0 0x1000>;
+			interrupts = <GIC_SPI 256 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		rdma0: rdma@14007000 {
+			compatible = "mediatek,mt6853-disp-rdma", "mediatek,mt8192-disp-rdma", "mediatek,mt8183-disp-rdma";
+			reg = <0x0 0x14007000 0x0 0x1000>;
+			interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_RDMA0>;
+			mediatek,rdma-fifo-size = <5120>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		color0: color@14009000 {
+			compatible = "mediatek,mt6853-disp-color", "mediatek,mt8192-disp-color", "mediatek,mt8173-disp-color";
+			reg = <0x0 0x14009000 0x0 0x1000>;
+			interrupts = <GIC_SPI 259 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_COLOR0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		ccorr0: ccorr@1400b000 {
+			compatible = "mediatek,mt6853-disp-ccorr", "mediatek,mt8192-disp-ccorr";
+			reg = <0x0 0x1400b000 0x0 0x1000>;
+			interrupts = <GIC_SPI 260 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_CCORR0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		ccorr1: ccorr@1400a000 {
+			compatible = "mediatek,mt6853-disp-ccorr", "mediatek,mt8192-disp-ccorr";
+			reg = <0x0 0x1400a000 0x0 0x1000>;
+			interrupts = <GIC_SPI 261 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_CCORR1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+
+		aal0: aal@1400c000 {
+			compatible = "mediatek,mt6853-disp-aal", "mediatek,mt8192-disp-aal", "mediatek,mt8183-disp-aal";
+			reg = <0x0 0x1400c000 0x0 0x1000>;
+			interrupts = <GIC_SPI 262 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_AAL0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		gamma0: gamma@1400d000 {
+			compatible = "mediatek,mt6853-disp-gamma", "mediatek,mt8192-disp-gamma", "mediatek,mt8183-disp-gamma";
+			reg = <0x0 0x1400d000 0x0 0x1000>;
+			interrupts = <GIC_SPI 263 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_GAMMA0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		postmask0: postmask@1400e000 {
+			compatible = "mediatek,mt6853-disp-postmask", "mediatek,mt8192-disp-postmask";
+			reg = <0x0 0x1400e000 0x0 0x1000>;
+			interrupts = <GIC_SPI 264 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_POSTMASK0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		dither0: dither@1400f000 {
+			compatible = "mediatek,mt6853-disp-dither", "mediatek,mt8192-disp-dither", "mediatek,mt8183-disp-dither";
+			reg = <0x0 0x1400f000 0x0 0x1000>;
+			interrupts = <GIC_SPI 265 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_DITHER0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		dsc0: dsc@14012000 {
+			compatible = "mediatek,mt6853-disp-dsc";
+			reg = <0x0 0x14012000 0x0 0x1000>;
+			interrupts = <GIC_SPI 268 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+
+		dsi0: dsi@14013000 {
+			compatible = "mediatek,mt6853-dsi";
+			reg = <0x0 0x14013000 0x0 0x1000>;
+			interrupts = <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_DSI0>,
+				 <&mmsys CLK_MM_DSI0_DSI_CK_DOMAIN>,
+				 <&mipi_tx0>;
+			clock-names = "engine", "digital", "hs";
+			phys = <&mipi_tx0>;
+			phy-names = "dphy";
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+			status = "disabled";
+
+			port {
+				dsi0_out: endpoint {
+				};
+			};
 		};
 	};
 };

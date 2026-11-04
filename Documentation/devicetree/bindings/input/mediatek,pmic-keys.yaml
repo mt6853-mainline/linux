@@ -11,6 +11,18 @@ maintainers:
 
 allOf:
   - $ref: input.yaml#
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6359p-keys
+    then:
+      description: |
+        MT6359P retains the firmware's long-press reset policy. Its protected
+        CPS reset registers are not supported by this binding.
+      properties:
+        power-off-time-sec: false
+        mediatek,long-press-mode: false
 
 description: |
   There are two key functions provided by MT6397, MT6323 and other MediaTek
@@ -34,6 +46,7 @@ properties:
           - mediatek,mt6397-keys
       - items:
           - enum:
+              - mediatek,mt6359p-keys
               - mediatek,mt6365-keys
           - const: mediatek,mt6359-keys
 
@@ -96,5 +109,23 @@ required:
   - compatible
 
 unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/input/input.h>
+
+    keys {
+        compatible = "mediatek,mt6359p-keys", "mediatek,mt6359-keys";
+
+        power {
+            linux,keycodes = <KEY_POWER>;
+            wakeup-source;
+        };
+
+        home {
+            linux,keycodes = <KEY_VOLUMEUP>;
+            wakeup-source;
+        };
+    };
 
 ...

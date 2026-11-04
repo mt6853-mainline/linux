@@ -134,6 +134,17 @@ static const struct mtk_pmic_regs mt6359_regs = {
 	.key_release_irq = true,
 };
 
+static const struct mtk_pmic_regs mt6359p_regs = {
+	.keys_regs[MTK_PMIC_PWRKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6359_TOPSTATUS,
+				   0x2, MT6359_PSC_TOP_INT_CON0, 0x5, 0),
+	.keys_regs[MTK_PMIC_HOMEKEY_INDEX] =
+		MTK_PMIC_KEYS_REGS(MT6359_TOPSTATUS,
+				   0x8, MT6359_PSC_TOP_INT_CON0, 0xa, 0),
+	/* Long-press reset uses protected CPS registers, not TOP_RST_MISC. */
+	.key_release_irq = true,
+};
+
 struct mtk_pmic_keys_info {
 	struct mtk_pmic_keys *keys;
 	const struct mtk_pmic_keys_regs *regs;
@@ -163,6 +174,10 @@ static void mtk_pmic_keys_lp_reset_setup(struct mtk_pmic_keys *keys,
 	u32 long_press_mode, long_press_debounce;
 	u32 value, mask;
 	int error;
+
+	/* Retain the firmware's reset policy on PMICs without reset support. */
+	if (!regs->pmic_rst_reg)
+		return;
 
 	kregs_home = &regs->keys_regs[MTK_PMIC_HOMEKEY_INDEX];
 	kregs_pwr = &regs->keys_regs[MTK_PMIC_PWRKEY_INDEX];
@@ -316,6 +331,9 @@ static const struct of_device_id of_mtk_pmic_keys_match_tbl[] = {
 	}, {
 		.compatible = "mediatek,mt6359-keys",
 		.data = &mt6359_regs,
+	}, {
+		.compatible = "mediatek,mt6359p-keys",
+		.data = &mt6359p_regs,
 	}, {
 		/* sentinel */
 	}

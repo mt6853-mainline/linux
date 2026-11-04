@@ -13,9 +13,11 @@
 #include <linux/platform_device.h>
 #include <linux/soc/mediatek/mtk-cmdq.h>
 #include <drm/drm_print.h>
+#include <drm/display/drm_dsc.h>
 
 #include "mtk_crtc.h"
 #include "mtk_ddp_comp.h"
+#include "mtk_disp_dsc.h"
 #include "mtk_disp_drv.h"
 #include "mtk_drm_drv.h"
 #include "mtk_plane.h"
@@ -64,6 +66,8 @@ struct mtk_ddp_comp_dev {
 	struct clk *clk;
 	void __iomem *regs;
 	struct cmdq_client_reg cmdq_reg;
+	const struct drm_dsc_config *dsc;
+	bool mt6853_dsc;
 };
 
 void mtk_ddp_write(struct cmdq_pkt *cmdq_pkt, unsigned int value,
@@ -187,11 +191,46 @@ static void mtk_dither_set(struct device *dev, unsigned int bpc,
 			      DISP_DITHERING, cmdq_pkt);
 }
 
+static void mtk_dsc_set_dsc_config(struct device *dev, const struct drm_dsc_config *dsc)
+{
+	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+
+	priv->dsc = dsc;
+}
+
 static void mtk_dsc_config(struct device *dev, unsigned int w,
 			   unsigned int h, unsigned int vrefresh,
 			   unsigned int bpc, struct cmdq_pkt *cmdq_pkt)
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+	struct mtk_dsc_regs config;
+	unsigned int i;
+
+	if (priv->mt6853_dsc && priv->dsc) {
+		if (priv->dsc->pic_width != w || priv->dsc->pic_height != h ||
+		    mtk_dsc_build_regs(priv->dsc, &config)) {
+			dev_err(dev, "Invalid DSC configuration for %ux%u\n", w, h);
+			return;
+		}
+		mtk_ddp_write(cmdq_pkt, DSC_UFOE_SEL, &priv->cmdq_reg, priv->regs,
+			      DISP_REG_DSC_CON);
+		/* Enable direct updates while programming PPS and slice geometry. */
+		mtk_ddp_write_mask(cmdq_pkt, 0x22, &priv->cmdq_reg, priv->regs, 0x200, 0x62);
+		mtk_ddp_write(cmdq_pkt, config.pic_w, &priv->cmdq_reg, priv->regs, 0x18);
+		mtk_ddp_write(cmdq_pkt, config.pic_h, &priv->cmdq_reg, priv->regs, 0x1c);
+		mtk_ddp_write(cmdq_pkt, config.slice_w, &priv->cmdq_reg, priv->regs, 0x20);
+		mtk_ddp_write(cmdq_pkt, config.slice_h, &priv->cmdq_reg, priv->regs, 0x24);
+		mtk_ddp_write(cmdq_pkt, config.chunk_size, &priv->cmdq_reg, priv->regs, 0x28);
+		mtk_ddp_write(cmdq_pkt, config.buf_size, &priv->cmdq_reg, priv->regs, 0x2c);
+		mtk_ddp_write_mask(cmdq_pkt, config.mode, &priv->cmdq_reg, priv->regs,
+				   0x30, 0xffff);
+		mtk_ddp_write(cmdq_pkt, config.cfg, &priv->cmdq_reg, priv->regs, 0x34);
+		mtk_ddp_write(cmdq_pkt, config.pad, &priv->cmdq_reg, priv->regs, 0x38);
+		for (i = 0; i < ARRAY_SIZE(config.pps); i++)
+			mtk_ddp_write(cmdq_pkt, config.pps[i], &priv->cmdq_reg, priv->regs,
+				      0x80 + i * 4);
+		return;
+	}
 
 	/* dsc bypass mode */
 	mtk_ddp_write_mask(cmdq_pkt, DSC_BYPASS, &priv->cmdq_reg, priv->regs,
@@ -206,6 +245,11 @@ static void mtk_dsc_start(struct device *dev)
 {
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
 
+	if (priv->mt6853_dsc && priv->dsc) {
+		mtk_ddp_write_mask(NULL, BIT(0), &priv->cmdq_reg, priv->regs, 0x200, BIT(0));
+		mtk_ddp_write_mask(NULL, BIT(14), &priv->cmdq_reg, priv->regs,
+				   DISP_REG_DSC_CON, GENMASK(15, 14));
+	}
 	/* write with mask to reserve the value set in mtk_dsc_config */
 	mtk_ddp_write_mask(NULL, DSC_EN, &priv->cmdq_reg, priv->regs, DISP_REG_DSC_CON, DSC_EN);
 }
@@ -287,6 +331,14 @@ static const struct mtk_ddp_comp_funcs ddp_ccorr = {
 	.ctm_set = mtk_ccorr_ctm_set,
 };
 
+static const struct mtk_ddp_comp_funcs ddp_ccorr_bypass = {
+	.clk_enable = mtk_ccorr_clk_enable,
+	.clk_disable = mtk_ccorr_clk_disable,
+	.config = mtk_ccorr_bypass_config,
+	.start = mtk_ccorr_start,
+	.stop = mtk_ccorr_stop,
+};
+
 static const struct mtk_ddp_comp_funcs ddp_color = {
 	.clk_enable = mtk_color_clk_enable,
 	.clk_disable = mtk_color_clk_disable,
@@ -314,12 +366,14 @@ static const struct mtk_ddp_comp_funcs ddp_dsc = {
 	.config = mtk_dsc_config,
 	.start = mtk_dsc_start,
 	.stop = mtk_dsc_stop,
+	.set_dsc_config = mtk_dsc_set_dsc_config,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_dsi = {
 	.start = mtk_dsi_ddp_start,
 	.stop = mtk_dsi_ddp_stop,
 	.encoder_index = mtk_dsi_encoder_index,
+	.get_dsc_config = mtk_dsi_get_dsc_config,
 };
 
 static const struct mtk_ddp_comp_funcs ddp_gamma = {
@@ -459,6 +513,7 @@ static const struct mtk_ddp_comp_match mtk_ddp_matches[DDP_COMPONENT_DRM_ID_MAX]
 	[DDP_COMPONENT_AAL1]		= { MTK_DISP_AAL,		1, &ddp_aal },
 	[DDP_COMPONENT_BLS]		= { MTK_DISP_BLS,		0, NULL },
 	[DDP_COMPONENT_CCORR]		= { MTK_DISP_CCORR,		0, &ddp_ccorr },
+	[DDP_COMPONENT_CCORR1]		= { MTK_DISP_CCORR,		1, &ddp_ccorr_bypass },
 	[DDP_COMPONENT_COLOR0]		= { MTK_DISP_COLOR,		0, &ddp_color },
 	[DDP_COMPONENT_COLOR1]		= { MTK_DISP_COLOR,		1, &ddp_color },
 	[DDP_COMPONENT_DITHER0]		= { MTK_DISP_DITHER,		0, &ddp_dither },
@@ -685,6 +740,7 @@ int mtk_ddp_comp_init(struct device *dev, struct device_node *node, struct mtk_d
 	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
 	if (!priv)
 		return -ENOMEM;
+	priv->mt6853_dsc = of_device_is_compatible(node, "mediatek,mt6853-disp-dsc");
 
 	priv->regs = devm_of_iomap(dev, node, 0, NULL);
 	if (IS_ERR(priv->regs))

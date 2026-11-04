@@ -27,9 +27,11 @@
 #include <drm/drm_print.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
+#include <drm/display/drm_dsc.h>
 
 #include "mtk_ddp_comp.h"
 #include "mtk_disp_drv.h"
+#include "mtk_disp_dsc.h"
 #include "mtk_drm_drv.h"
 
 #define DSI_START		0x00
@@ -194,6 +196,8 @@ struct mtk_dsi_driver_data {
 	bool has_size_ctl;
 	bool cmdq_long_packet_ctl;
 	bool support_per_frame_lp;
+	bool reset_bootloader_mode;
+	bool support_dsc;
 };
 
 struct mtk_dsi {
@@ -212,6 +216,8 @@ struct mtk_dsi {
 	struct clk *hs_clk;
 
 	u32 data_rate;
+	unsigned long hs_rate;
+	const struct drm_dsc_config *dsc;
 
 	unsigned long mode_flags;
 	enum mipi_dsi_pixel_format format;
@@ -266,6 +272,27 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 	timing->clk_hs_zero = timing->clk_hs_trail * 4;
 	timing->clk_hs_exit = 2 * timing->clk_hs_trail;
 
+	if (dsi->driver_data->support_dsc) {
+		u32 ui = 1000 / data_rate_mhz + 1;
+		u32 cycle = 8000 / data_rate_mhz + 1;
+
+		/* MT6853 vendor D-PHY timing, including the BOE clock-trail override. */
+		timing->lpx = 75 * data_rate_mhz / 8000 + 1;
+		timing->da_hs_prepare = (64 + 5 * ui) / cycle + 1;
+		timing->da_hs_zero = (200 + 10 * ui) / cycle - timing->da_hs_prepare;
+		timing->da_hs_trail = (4 * ui + 80) * data_rate_mhz / 8000 + 1;
+		timing->ta_go = 4 * timing->lpx;
+		timing->ta_sure = 3 * timing->lpx / 2;
+		timing->ta_get = 5 * timing->lpx;
+		timing->da_hs_exit = 2 * timing->lpx;
+		timing->clk_hs_prepare = 80 * data_rate_mhz / 8000;
+		timing->clk_hs_post = (96 + 52 * ui) / cycle;
+		timing->clk_hs_zero = 400 / cycle;
+		timing->clk_hs_trail = dsi->dsc && data_rate_mhz == 1107 ?
+				       13 : 100 * data_rate_mhz / 8000 + 1;
+		timing->clk_hs_exit = 2 * timing->lpx;
+	}
+
 	timcon0 = FIELD_PREP(LPX, timing->lpx) |
 		  FIELD_PREP(HS_PREP, timing->da_hs_prepare) |
 		  FIELD_PREP(HS_ZERO, timing->da_hs_zero) |
@@ -279,6 +306,8 @@ static void mtk_dsi_phy_timconfig(struct mtk_dsi *dsi)
 	timcon2 = FIELD_PREP(DA_HS_SYNC, 1) |
 		  FIELD_PREP(CLK_ZERO, timing->clk_hs_zero) |
 		  FIELD_PREP(CLK_TRAIL, timing->clk_hs_trail);
+	if (dsi->driver_data->support_dsc)
+		timcon2 |= 3;
 
 	timcon3 = FIELD_PREP(CLK_HS_PREP, timing->clk_hs_prepare) |
 		  FIELD_PREP(CLK_HS_POST, timing->clk_hs_post) |
@@ -396,6 +425,15 @@ static void mtk_dsi_rxtx_control(struct mtk_dsi *dsi)
 static void mtk_dsi_ps_control(struct mtk_dsi *dsi, bool config_vact)
 {
 	u32 dsi_buf_bpp, ps_val, ps_wc, vact_nl;
+
+	if (dsi->dsc) {
+		ps_wc = dsi->dsc->slice_chunk_size * dsi->dsc->slice_count;
+		mtk_dsi_mask(dsi, DSI_PSCTRL, GENMASK(18, 16) | GENMASK(14, 0),
+			     (5 << 16) | ps_wc);
+		if (config_vact)
+			writel(dsi->vm.vactive, dsi->regs + DSI_VACT_NL);
+		return;
+	}
 
 	if (dsi->format == MIPI_DSI_FMT_RGB565)
 		dsi_buf_bpp = 2;
@@ -574,6 +612,19 @@ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
 	writel(vm->vfront_porch, dsi->regs + DSI_VFP_NL);
 	writel(vm->vactive, dsi->regs + DSI_VACT_NL);
 
+	if (dsi->dsc) {
+		u32 bytes = dsi->dsc->slice_chunk_size * dsi->dsc->slice_count;
+
+		writel(FIELD_PREP(DSI_HEIGHT, vm->vactive) |
+		       FIELD_PREP(DSI_WIDTH, DIV_ROUND_UP(bytes, 3)), dsi->regs + DSI_SIZE_CON);
+		/* Blanking packets retain RGB byte counts even with DSC active data. */
+		writel(ALIGN(vm->hsync_len * 3 - 10, 4), dsi->regs + DSI_HSA_WC);
+		writel(ALIGN(vm->hback_porch * 3 - 10, 4), dsi->regs + DSI_HBP_WC);
+		writel(ALIGN(vm->hfront_porch * 3 - 12, 4), dsi->regs + DSI_HFP_WC);
+		mtk_dsi_ps_control(dsi, false);
+		return;
+	}
+
 	if (dsi->driver_data->has_size_ctl)
 		writel(FIELD_PREP(DSI_HEIGHT, vm->vactive) |
 			FIELD_PREP(DSI_WIDTH, vm->hactive),
@@ -632,6 +683,10 @@ static s32 mtk_dsi_wait_for_irq_done(struct mtk_dsi *dsi, u32 irq_flag,
 					       jiffies);
 	if (ret == 0) {
 		drm_warn(drm, "Wait DSI IRQ(0x%08x) Timeout\n", irq_flag);
+		if (dsi->driver_data->reset_bootloader_mode)
+			dev_err(dsi->host.dev, "DSI timeout: status=%#x control=%#x mode=%#x\n",
+				readl(dsi->regs + DSI_INTSTA), readl(dsi->regs + DSI_CON_CTRL),
+				readl(dsi->regs + DSI_MODE_CTRL));
 
 		mtk_dsi_enable(dsi);
 		mtk_dsi_reset_engine(dsi);
@@ -649,10 +704,16 @@ static irqreturn_t mtk_dsi_irq(int irq, void *dev_id)
 	status = readl(dsi->regs + DSI_INTSTA) & flag;
 
 	if (status) {
-		do {
-			mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
-			tmp = readl(dsi->regs + DSI_INTSTA);
-		} while (tmp & DSI_BUSY);
+		if (dsi->driver_data->reset_bootloader_mode) {
+			/* Video-mode BUSY need not drop at a command/frame interrupt. */
+			if (status & LPRX_RD_RDY_INT_FLAG)
+				mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+		} else {
+			do {
+				mtk_dsi_mask(dsi, DSI_RACK, RACK, RACK);
+				tmp = readl(dsi->regs + DSI_INTSTA);
+			} while (tmp & DSI_BUSY);
+		}
 
 		mtk_dsi_mask(dsi, DSI_INTSTA, status, 0);
 		mtk_dsi_irq_data_set(dsi, status);
@@ -703,12 +764,14 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	ret = mipi_dsi_pixel_format_to_bpp(dsi->format);
 	if (ret < 0) {
 		dev_err(dev, "Unknown MIPI DSI format %d\n", dsi->format);
-		return ret;
+		goto err_refcount;
 	}
 	bit_per_pixel = ret;
 
 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
 					  dsi->lanes);
+	if (dsi->dsc)
+		dsi->data_rate = dsi->hs_rate;
 
 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
 	if (ret < 0) {
@@ -716,7 +779,9 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 		goto err_refcount;
 	}
 
-	phy_power_on(dsi->phy);
+	ret = phy_power_on(dsi->phy);
+	if (ret)
+		goto err_refcount;
 
 	ret = clk_prepare_enable(dsi->engine_clk);
 	if (ret < 0) {
@@ -733,10 +798,16 @@ static int mtk_dsi_poweron(struct mtk_dsi *dsi)
 	mtk_dsi_enable(dsi);
 
 	if (dsi->driver_data->has_shadow_ctl)
-		writel(FORCE_COMMIT | BYPASS_SHADOW,
+		writel(BYPASS_SHADOW |
+		       (dsi->driver_data->reset_bootloader_mode ? 0 : FORCE_COMMIT),
 		       dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
 
 	mtk_dsi_reset_engine(dsi);
+	if (dsi->driver_data->reset_bootloader_mode) {
+		/* LK can leave video mode selected with no frame in flight. */
+		mtk_dsi_stop(dsi);
+		mtk_dsi_set_cmd_mode(dsi);
+	}
 	mtk_dsi_phy_timconfig(dsi);
 
 	mtk_dsi_ps_control(dsi, true);
@@ -843,6 +914,8 @@ static void mtk_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
 	if (dsi->refcount == 0)
 		return;
 
+	if (dsi->driver_data->reset_bootloader_mode)
+		mtk_dsi_clk_hs_mode(dsi, 1);
 	mtk_output_dsi_enable(dsi);
 }
 
@@ -858,7 +931,7 @@ static void mtk_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 		drm_err(drm, "failed to power on dsi\n");
 
 	mtk_dsi_lane_ready(dsi);
-	mtk_dsi_clk_hs_mode(dsi, 1);
+	mtk_dsi_clk_hs_mode(dsi, !dsi->driver_data->reset_bootloader_mode);
 }
 
 static void mtk_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
@@ -876,6 +949,16 @@ mtk_dsi_bridge_mode_valid(struct drm_bridge *bridge,
 {
 	struct mtk_dsi *dsi = bridge_to_dsi(bridge);
 	int bpp;
+
+	if (dsi->dsc) {
+		if (mode->hdisplay != dsi->dsc->pic_width ||
+		    mode->vdisplay != dsi->dsc->pic_height ||
+		    mode->hsync_end - mode->hsync_start < 4 ||
+		    mode->htotal - mode->hsync_end < 4 ||
+		    mode->hsync_start - mode->hdisplay < 4)
+			return MODE_BAD;
+		return MODE_OK;
+	}
 
 	bpp = mipi_dsi_pixel_format_to_bpp(dsi->format);
 	if (bpp < 0)
@@ -912,6 +995,13 @@ void mtk_dsi_ddp_stop(struct device *dev)
 	struct mtk_dsi *dsi = dev_get_drvdata(dev);
 
 	mtk_dsi_poweroff(dsi);
+}
+
+const struct drm_dsc_config *mtk_dsi_get_dsc_config(struct device *dev)
+{
+	struct mtk_dsi *dsi = dev_get_drvdata(dev);
+
+	return dsi->dsc;
 }
 
 static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
@@ -992,6 +1082,20 @@ static int mtk_dsi_host_attach(struct mipi_dsi_host *host,
 	struct drm_device *drm = dsi->bridge.dev;
 	int ret;
 
+	if (device->dsc) {
+		struct mtk_dsc_regs config;
+
+		if (!dsi->driver_data->support_dsc)
+			return dev_err_probe(dev, -EOPNOTSUPP, "DSC compression is not supported\n");
+		if (device->format != MIPI_DSI_FMT_RGB888 || device->lanes != 4 ||
+		    !(device->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE) ||
+		    device->hs_rate < 125000000 || device->hs_rate > 1500000000 ||
+		    mtk_dsc_build_regs(device->dsc, &config))
+			return dev_err_probe(dev, -EINVAL, "Unsupported DSC link parameters\n");
+	}
+
+	dsi->dsc = device->dsc;
+	dsi->hs_rate = device->hs_rate;
 	dsi->lanes = device->lanes;
 	dsi->format = device->format;
 	dsi->mode_flags = device->mode_flags;
@@ -1199,6 +1303,45 @@ static const struct mipi_dsi_host_ops mtk_dsi_ops = {
 	.transfer = mtk_dsi_host_transfer,
 };
 
+static int mtk_dsi_quiesce_bootloader(struct mtk_dsi *dsi)
+{
+	u32 status;
+	int ret;
+
+	ret = clk_prepare_enable(dsi->engine_clk);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(dsi->digital_clk);
+	if (ret)
+		goto disable_engine;
+
+	/* Mask LK interrupts before installing an IRQ handler for a fresh link. */
+	writel(0, dsi->regs + DSI_INTEN);
+	writel(BYPASS_SHADOW, dsi->regs + dsi->driver_data->reg_shadow_dbg_off);
+	dev_dbg(dsi->host.dev, "LK DSI before stop: status=%#x mode=%#x video=%#x\n",
+		 readl(dsi->regs + DSI_INTSTA), readl(dsi->regs + DSI_MODE_CTRL),
+		 readl(dsi->regs + 0x164));
+	writel(0, dsi->regs + DSI_INTSTA);
+	mtk_dsi_stop(dsi);
+	mtk_dsi_set_cmd_mode(dsi);
+	/* Finish the LK frame while its pipeline and DSI clocks still run. */
+	ret = readl_poll_timeout(dsi->regs + DSI_INTSTA, status,
+				 !(status & DSI_BUSY) || (status & VM_DONE_INT_FLAG),
+				 10, 100000);
+	dev_dbg(dsi->host.dev, "LK DSI stopped: ret=%d status=%#x video=%#x\n",
+		 ret, status, readl(dsi->regs + 0x164));
+	if (ret)
+		goto disable_digital;
+	mtk_dsi_reset_engine(dsi);
+	writel(0, dsi->regs + DSI_INTSTA);
+disable_digital:
+	clk_disable_unprepare(dsi->digital_clk);
+disable_engine:
+	clk_disable_unprepare(dsi->engine_clk);
+
+	return ret;
+}
+
 static int mtk_dsi_probe(struct platform_device *pdev)
 {
 	struct mtk_dsi *dsi;
@@ -1247,19 +1390,24 @@ static int mtk_dsi_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dsi);
 
-	ret = mipi_dsi_host_register(&dsi->host);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
+	if (dsi->driver_data->reset_bootloader_mode) {
+		ret = mtk_dsi_quiesce_bootloader(dsi);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to stop bootloader DSI\n");
+	}
 
+	/* Attaching the panel can bind DRM and synchronously send DSI commands. */
 	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
 			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
-	if (ret) {
-		mipi_dsi_host_unregister(&dsi->host);
+	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
-	}
 
 	dsi->bridge.of_node = dev->of_node;
 	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
+
+	ret = mipi_dsi_host_register(&dsi->host);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
 
 	return 0;
 }
@@ -1300,6 +1448,16 @@ static const struct mtk_dsi_driver_data mt8186_dsi_driver_data = {
 	.has_size_ctl = true,
 };
 
+static const struct mtk_dsi_driver_data mt6853_dsi_driver_data = {
+	.reg_cmdq_off = 0x200,
+	.reg_vm_cmd_off = 0x130,
+	.reg_shadow_dbg_off = 0x190,
+	.has_shadow_ctl = true,
+	.has_size_ctl = true,
+	.reset_bootloader_mode = true,
+	.support_dsc = true,
+};
+
 static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
 	.reg_cmdq_off = 0xd00,
 	.reg_vm_cmd_off = 0x200,
@@ -1312,6 +1470,7 @@ static const struct mtk_dsi_driver_data mt8188_dsi_driver_data = {
 
 static const struct of_device_id mtk_dsi_of_match[] = {
 	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },
+	{ .compatible = "mediatek,mt6853-dsi", .data = &mt6853_dsi_driver_data },
 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },

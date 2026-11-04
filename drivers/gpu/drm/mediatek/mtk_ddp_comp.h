@@ -20,6 +20,7 @@ struct drm_crtc;
 struct drm_device;
 struct mtk_plane_state;
 struct drm_crtc_state;
+struct drm_dsc_config;
 
 enum mtk_ddp_comp_type {
 	MTK_DISP_AAL,
@@ -90,6 +91,8 @@ struct mtk_ddp_comp_funcs {
 	void (*remove)(struct device *dev, struct mtk_mutex *mutex);
 	unsigned int (*encoder_index)(struct device *dev);
 	enum drm_mode_status (*mode_valid)(struct device *dev, const struct drm_display_mode *mode);
+	const struct drm_dsc_config *(*get_dsc_config)(struct device *dev);
+	void (*set_dsc_config)(struct device *dev, const struct drm_dsc_config *dsc);
 };
 
 struct mtk_ddp_comp {
@@ -99,6 +102,20 @@ struct mtk_ddp_comp {
 	int encoder_index;
 	const struct mtk_ddp_comp_funcs *funcs;
 };
+
+static inline const struct drm_dsc_config *mtk_ddp_comp_get_dsc_config(struct mtk_ddp_comp *comp)
+{
+	if (comp->funcs && comp->funcs->get_dsc_config)
+		return comp->funcs->get_dsc_config(comp->dev);
+	return NULL;
+}
+
+static inline void mtk_ddp_comp_set_dsc_config(struct mtk_ddp_comp *comp,
+					    const struct drm_dsc_config *dsc)
+{
+	if (comp->funcs && comp->funcs->set_dsc_config)
+		comp->funcs->set_dsc_config(comp->dev, dsc);
+}
 
 static inline int mtk_ddp_comp_power_on(struct mtk_ddp_comp *comp)
 {

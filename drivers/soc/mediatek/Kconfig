@@ -79,6 +79,16 @@ config MTK_SVS
 	  chip process corner, temperatures and other factors. Then DVFS
 	  driver could apply SVS bank voltage to PMIC/Buck.
 
+config MTK_CONSYS
+	tristate "MediaTek CONNSYS Subsystem Loader"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	default ARCH_MEDIATEK
+	help
+	  Say yes here to enable support for the MediaTek CONNSYS connectivity
+	  subsystem on MediaTek SoCs (such as MT6853). This powers on CONNSYS,
+	  stages MCU and radio firmware to reserved memory, and boots the
+	  microcontroller required for Bluetooth and Wi-Fi.
+
 config MTK_SOCINFO
 	tristate "MediaTek SoC Information"
 	default y

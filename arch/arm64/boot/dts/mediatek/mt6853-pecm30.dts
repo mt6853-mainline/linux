@@ -209,6 +209,19 @@
 			no-map;
 		};
 
+		/* CONNSYS Wi-Fi DMA pool */
+		wifi_mem: wifi-reserve-memory@be000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xbe000000 0x0 0x600000>;
+			no-map;
+		};
+
+		/* CONNSYS MCU EMI firmware staging memory */
+		consys_mem: consys-reserve-memory@bf000000 {
+			reg = <0x0 0xbf000000 0x0 0x400000>;
+			no-map;
+		};
+
 		atf_log: atf-log@bfe00000 {
 			reg = <0x0 0xbfe00000 0x0 0x40000>;
 			no-map;
@@ -366,6 +379,14 @@
 		};
 	};
 
+	mt6360_pd_irq_pins: mt6360-pd-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(9) | 0)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+
 	volume_down_pins: volume-down-pins {
 		pins {
 			pinmux = <(MTK_PIN_NO(80) | 0)>;
@@ -433,6 +454,11 @@
 	regulator-max-microvolt = <1900000>;
 	regulator-always-on;
 	regulator-boot-on;
+};
+
+&mt6359_vcn13_ldo_reg {
+	regulator-min-microvolt = <1300000>;
+	regulator-max-microvolt = <1300000>;
 };
 
 &ufsphy {
@@ -540,6 +566,17 @@
 		charger {
 			compatible = "mediatek,mt6360-chg";
 			richtek,vinovp-microvolt = <14500000>;
+		};
+
+		tcpc {
+			compatible = "mediatek,mt6360-tcpc";
+			pinctrl-names = "default";
+			pinctrl-0 = <&mt6360_pd_irq_pins>;
+			interrupt-parent = <&pio>;
+			interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "PD_IRQB";
+			/* Enable with USB role switching and charger policy support. */
+			status = "disabled";
 		};
 
 		regulator {
@@ -714,5 +751,28 @@
 };
 
 &dsc0 {
+	status = "okay";
+};
+
+&consys {
+	memory-region = <&consys_mem>;
+	vcn18-supply = <&mt6359_vcn18_ldo_reg>;
+	vcn13-supply = <&mt6359_vcn13_ldo_reg>;
+	vcn33_1-supply = <&mt6359_vcn33_1_ldo_reg>;
+	vcn33_2-supply = <&mt6359_vcn33_2_ldo_reg>;
+	status = "okay";
+};
+
+&btif {
+	status = "okay";
+
+	bluetooth {
+		compatible = "mediatek,mt6853-bluetooth", "mediatek,mt7622-bluetooth";
+		clocks = <&clk26m>;
+		clock-names = "ref";
+	};
+};
+
+&wifi {
 	status = "okay";
 };

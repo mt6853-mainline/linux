@@ -266,8 +266,7 @@ static const struct serial8250_config uart_config[] = {
 		.name		= "MediaTek BTIF",
 		.fifo_size	= 16,
 		.tx_loadsz	= 16,
-		.fcr		= UART_FCR_ENABLE_FIFO |
-				  UART_FCR_CLEAR_RCVR | UART_FCR_CLEAR_XMIT,
+		.fcr		= 0,
 		.flags		= UART_CAP_FIFO,
 	},
 	[PORT_NPCM] = {

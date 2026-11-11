@@ -278,6 +278,11 @@
 					reg = <MT6853_POWER_DOMAIN_DISP>;
 					#power-domain-cells = <0>;
 				};
+
+				power-domain@MT6853_POWER_DOMAIN_CONN {
+					reg = <MT6853_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
 			};
 		};
 
@@ -414,6 +419,19 @@
 			mediatek,pad-select = <0>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		btif: serial@1100c000 {
+			compatible = "mediatek,mt6853-btif", "mediatek,mtk-btif";
+			reg = <0x0 0x1100c000 0x0 0x1000>;
+			interrupts = <GIC_SPI 158 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&infracfg CLK_INFRA_BTIF>, <&infracfg CLK_INFRA_AP_DMA>;
+			clock-names = "core", "bus";
+			reg-shift = <2>;
+			reg-io-width = <4>;
+			/* FIFO is 16 bytes deep and TX threshold is 8 */
+			tx-threshold = <8>;
 			status = "disabled";
 		};
 
@@ -752,6 +770,16 @@
 			status = "disabled";
 		};
 
+		disp_pwm: pwm@1100e000 {
+			compatible = "mediatek,mt6853-disp-pwm", "mediatek,mt8183-disp-pwm";
+			reg = <0x0 0x1100e000 0x0 0x1000>;
+			interrupts = <GIC_SPI 171 IRQ_TYPE_LEVEL_HIGH>;
+			#pwm-cells = <2>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "main", "mm";
+			status = "disabled";
+		};
+
 		mipi_tx0: dsi-phy@11e50000 {
 			compatible = "mediatek,mt6853-mipi-tx";
 			reg = <0x0 0x11e50000 0x0 0x1000>;
@@ -886,6 +914,30 @@
 				dsi0_out: endpoint {
 				};
 			};
+		};
+
+		consys: consys@18002000 {
+			compatible = "mediatek,mt6853-consys";
+			reg = <0x0 0x18002000 0x0 0x1000>,
+			      <0x0 0x18007000 0x0 0x1000>,
+			      <0x0 0x180b1000 0x0 0x1000>,
+			      <0x0 0x180b3000 0x0 0x1000>,
+			      <0x0 0x18004000 0x0 0x1000>;
+			reg-names = "mcu", "hif", "rf", "rf_tuning", "bus";
+			clocks = <&infracfg CLK_INFRA_CCIF4_AP>,
+			         <&infracfg CLK_INFRA_BTIF>,
+			         <&infracfg CLK_INFRA_AP_DMA>;
+			clock-names = "ccif", "btif", "apdma";
+			power-domains = <&spm MT6853_POWER_DOMAIN_CONN>;
+			status = "disabled";
+		};
+
+		wifi: wifi@18000000 {
+			compatible = "mediatek,mt6853-wifi", "mediatek,wifi";
+			reg = <0x0 0x18000000 0x0 0x100000>;
+			interrupts = <GIC_SPI 377 IRQ_TYPE_LEVEL_HIGH>;
+			memory-region = <&wifi_mem>;
+			status = "disabled";
 		};
 	};
 };

@@ -8,6 +8,7 @@
 #include <linux/align.h>
 #include <linux/bits.h>
 #include <linux/console.h>
+#include <linux/delay.h>
 #include <linux/math.h>
 #include <linux/module.h>
 #include <linux/slab.h>
@@ -20,6 +21,7 @@
 #include <linux/clk.h>
 #include <linux/reset.h>
 #include <linux/notifier.h>
+#include <linux/tty_flip.h>
 
 #include "8250.h"
 
@@ -114,6 +116,203 @@ static int lpc32xx_handle_irq(struct uart_port *port)
 	serial8250_handle_irq_locked(port, iir);
 
 	return 1;
+}
+
+static void mtk_btif_set_divisor(struct uart_port *port, unsigned int baud,
+				 unsigned int quot, unsigned int quot_frac)
+{
+	/* MediaTek BTIF is an internal bus interface without baud rate divisor registers */
+}
+
+static u32 mtk_btif_serial_in(struct uart_port *p, unsigned int offset)
+{
+	if (offset == UART_RX)
+		return readb(p->membase);
+	return readl(p->membase + (offset << p->regshift));
+}
+
+static void mtk_btif_serial_out(struct uart_port *p, unsigned int offset, u32 value)
+{
+	if (offset == UART_TX) {
+		/*
+		 * BTIF has a 16 byte TX FIFO but no flow control on the AP side.
+		 * The vendor non-DMA path checks LSR before every burst and
+		 * writes at most (FIFO_SIZE - TX_THRESHOLD) bytes when only THRE
+		 * is set. Writing regardless of LSR silently drops bytes, which
+		 * corrupts the raw ROM patch stream. Gate each byte on THRE so
+		 * the 8250 core can never overrun the FIFO.
+		 */
+		for (int timeout = 2000; timeout > 0; timeout--) {
+			if (readl(p->membase + (UART_LSR << p->regshift)) &
+			    UART_LSR_THRE)
+				break;
+			udelay(1);
+		}
+
+		writeb(value, p->membase);
+		return;
+	}
+	writel(value, p->membase + (offset << p->regshift));
+}
+
+static int mtk_btif_startup(struct uart_port *port)
+{
+	struct uart_8250_port *up = up_to_u8250p(port);
+	u32 fcr;
+	int retval;
+
+	guard(serial8250_rpm)(up);
+
+	/* BTIF LCR must remain 0 on MediaTek */
+	up->lcr = 0;
+	serial_port_out(port, UART_LCR, 0);
+
+	/* BTIF_HANDSHAKE (0x6c): bit 0 enables the new handshake mode */
+	serial_port_out(port, 0x6c >> 2, serial_port_in(port, 0x6c >> 2) | 1);
+
+	/* Clear the RX then the TX FIFO via BTIF_FIFOCTRL (0x08) */
+	fcr = serial_port_in(port, UART_FCR);
+	serial_port_out(port, UART_FCR, fcr | 0x02);
+	fcr = serial_port_in(port, UART_FCR);
+	serial_port_out(port, UART_FCR, fcr & ~0x02);
+	fcr = serial_port_in(port, UART_FCR);
+	serial_port_out(port, UART_FCR, fcr | 0x04);
+	fcr = serial_port_in(port, UART_FCR);
+	serial_port_out(port, UART_FCR, fcr & ~0x04);
+
+	/* Drain any remaining stale bytes in RX FIFO with strict bounded loop */
+	for (int drain = 0; drain < 32; drain++) {
+		if (!(serial_port_in(port, UART_LSR) & UART_LSR_DR))
+			break;
+		readb(port->membase);
+	}
+
+	/* PIO mode plus RX timeout counter auto reset: BTIF_DMA_EN (0x4c) */
+	serial_port_out(port, 0x4c >> 2, (serial_port_in(port, 0x4c >> 2) & ~0x3) | 0x4);
+
+	/*
+	 * BTIF_TRI_LVL (0x60): bits 3:0 are the TX threshold and bits 6:4 the
+	 * RX threshold, matching the vendor driver's TX=8/RX=1 setting. With an
+	 * RX threshold of 0 the block keeps raising an RX interrupt with an
+	 * empty FIFO, which livelocks the level triggered line.
+	 */
+	serial_port_out(port, 0x60 >> 2, 0x18);
+
+	/* Setup IRQ */
+	if (port->irq && (up->port.flags & UPF_SHARE_IRQ))
+		up->port.irqflags |= IRQF_SHARED;
+
+	retval = up->ops->setup_irq(up);
+	if (retval)
+		return retval;
+
+	/* Enable RX interrupt: bit 0 of BTIF_IER (0x04) */
+	up->ier = 0x01;
+	serial_port_out(port, UART_IER, up->ier);
+
+	return 0;
+}
+
+static void mtk_btif_update_ier(struct uart_8250_port *up)
+{
+	u32 ier = 0x01; /* RX data available */
+
+	if (up->ier & UART_IER_THRI)
+		ier |= 0x02;
+
+	serial_port_out(&up->port, UART_IER, ier);
+}
+
+static void mtk_btif_shutdown(struct uart_port *port)
+{
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	guard(serial8250_rpm)(up);
+
+	/* Disable interrupts */
+	up->ier = 0;
+	serial_port_out(port, UART_IER, 0);
+
+	up->ops->release_irq(up);
+}
+
+static int mtk_btif_handle_irq(struct uart_port *port)
+{
+	struct uart_8250_port *up = up_to_u8250p(port);
+	struct tty_port *tport;
+	unsigned int iir;
+	int rx_count = 0;
+
+	if (!port->state)
+		return 0;
+
+	tport = &port->state->port;
+
+	guard(serial8250_rpm)(up);
+
+	iir = serial_port_in(port, UART_IIR);
+
+	/*
+	 * MediaTek BTIF reports pending RX data with IIR bit 2 and the RX
+	 * timeout with bits 6:2 == 0x44, like a 16550 with FIFOs enabled.
+	 * Bit 1 reports an empty TX holding register.
+	 */
+	if (!(iir & 0x46))
+		return 0;
+
+	guard(uart_port_lock_check_sysrq_irqsave)(port);
+
+	/*
+	 * IIR is authoritative: the vendor handler keeps reading RBR while IIR
+	 * advertises RX data and never gates on LSR.DR.
+	 */
+	while ((iir & 0x44) && rx_count < 256) {
+		u8 ch = serial_port_in(port, UART_RX);
+
+		tty_insert_flip_char(tport, ch, TTY_NORMAL);
+		port->icount.rx++;
+		rx_count++;
+		iir = serial_port_in(port, UART_IIR);
+	}
+
+	if (rx_count > 0)
+		tty_flip_buffer_push(tport);
+
+	if (iir & 0x44) {
+		/*
+		 * The line is level triggered. If RX is still pending after a
+		 * full drain, flush the RX FIFO instead of returning without
+		 * progress, otherwise note_interrupt() disables the IRQ.
+		 */
+		serial_port_out(port, UART_FCR, 0x02);
+		serial_port_out(port, UART_FCR, 0x00);
+		port->icount.overrun++;
+	}
+
+	if ((iir & 0x02) && (up->ier & UART_IER_THRI))
+		serial8250_tx_chars(up);
+
+	if (serial_lsr_in(up) & UART_LSR_OE)
+		port->icount.overrun++;
+
+	return 1;
+}
+
+static void mtk_btif_set_termios(struct uart_port *port, struct ktermios *termios,
+				 const struct ktermios *old)
+{
+	struct uart_8250_port *up = up_to_u8250p(port);
+
+	scoped_guard(serial8250_rpm, up) {
+		guard(uart_port_lock_irqsave)(port);
+
+		/* BTIF LCR must remain 0 on MediaTek */
+		up->lcr = 0;
+		serial_port_out(port, UART_LCR, 0);
+
+		/* BTIF IER: bit 0 enables RX, bit 1 enables TX-empty */
+		mtk_btif_update_ier(up);
+	}
 }
 
 /*
@@ -221,6 +420,18 @@ static int of_platform_serial_setup(struct platform_device *ofdev,
 		break;
 	case PORT_LPC3220:
 		port->handle_irq = lpc32xx_handle_irq;
+		break;
+	case PORT_MTK_BTIF:
+		port->quirks |= UPQ_NO_TXEN_TEST;
+		up->bugs |= UART_BUG_TXEN;
+		port->startup = mtk_btif_startup;
+		port->shutdown = mtk_btif_shutdown;
+		port->set_divisor = mtk_btif_set_divisor;
+		port->set_termios = mtk_btif_set_termios;
+		port->handle_irq = mtk_btif_handle_irq;
+		port->serial_in = mtk_btif_serial_in;
+		port->serial_out = mtk_btif_serial_out;
+		ret = 0;
 		break;
 	default:
 		/* Nothing to do */

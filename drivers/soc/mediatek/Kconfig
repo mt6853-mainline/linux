@@ -37,13 +37,22 @@ config MTK_DVFSRC
 	  software, and performing bandwidth scaling to provide the
 	  best achievable performance-per-watt.
 
+config MTK_MT6853_CPUHP
+	tristate "MediaTek MT6853 CPU power-down completion"
+	depends on ARM64 && OF && HOTPLUG_CPU && ARM_PSCI_FW
+	default ARCH_MEDIATEK
+	help
+	  Complete the MT6853 vendor firmware core-power handshake after PSCI
+	  has stopped a CPU, so that the core can subsequently be powered on.
+	  This also applies to CPU hotplug during system suspend and resume.
+
 config MTK_INFRACFG
 	bool "MediaTek INFRACFG Support"
 	select REGMAP
 	help
 	  Say yes here to add support for the MediaTek INFRACFG controller. The
 	  INFRACFG controller contains various infrastructure registers not
-	  directly associated to any device.
+		 directly associated to any device.
 
 config MTK_PMIC_WRAP
 	tristate "MediaTek PMIC Wrapper Support"
@@ -59,6 +68,17 @@ config MTK_REGULATOR_COUPLER
 	bool "MediaTek SoC Regulator Coupler" if COMPILE_TEST
 	default ARCH_MEDIATEK
 	depends on REGULATOR
+
+config MTK_MT6853_CPU_COUPLER
+	bool "MediaTek MT6853 experimental AP-owned CPU rail coupling"
+	depends on ARM64 && OF && REGULATOR
+	help
+	  Coordinate VPROC2/VSRAM_PROC2 and VGPU11/VSRAM_PROC1, including
+	  aggregated CPU and CCI voltage requests on the shared little rail.
+	  This requires explicit regulator coupling in the device tree and
+	  exclusive AP ownership of CPU DVFS. It does not stop MCUPM, provide
+	  an ownership handshake, or enable CPU frequency scaling by itself.
+	  Leave disabled until firmware ownership has been established.
 
 config MTK_MMSYS
 	tristate "MediaTek MMSYS Support"

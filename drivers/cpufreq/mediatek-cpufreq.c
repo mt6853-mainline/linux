@@ -57,6 +57,7 @@ struct mtk_cpu_dvfs_info {
 	const struct mtk_cpufreq_platform_data *soc_data;
 	int vtrack_max;
 	bool ccifreq_bound;
+	bool dvfs_failed;
 };
 
 static struct platform_device *cpufreq_pdev;
@@ -118,11 +119,8 @@ static int mtk_cpufreq_voltage_tracking(struct mtk_cpu_dvfs_info *info,
 
 			ret = regulator_set_voltage(proc_reg, vproc,
 						    soc_data->proc_max_volt);
-			if (ret) {
-				regulator_set_voltage(sram_reg, pre_vsram,
-						      soc_data->sram_max_volt);
+			if (ret)
 				return ret;
-			}
 		} else {
 			vproc = max(new_vproc,
 				    pre_vsram - soc_data->max_volt_shift);
@@ -139,11 +137,8 @@ static int mtk_cpufreq_voltage_tracking(struct mtk_cpu_dvfs_info *info,
 
 			ret = regulator_set_voltage(sram_reg, vsram,
 						    soc_data->sram_max_volt);
-			if (ret) {
-				regulator_set_voltage(proc_reg, pre_vproc,
-						      soc_data->proc_max_volt);
+			if (ret)
 				return ret;
-			}
 		}
 
 		pre_vproc = vproc;
@@ -171,7 +166,32 @@ static int mtk_cpufreq_set_voltage(struct mtk_cpu_dvfs_info *info, int vproc)
 					    soc_data->proc_max_volt);
 	if (!ret)
 		info->pre_vproc = vproc;
+	else
+		info->pre_vproc = 0;
 
+	return ret;
+}
+
+static int mtk_cpufreq_restore_freq(struct mtk_cpu_dvfs_info *info,
+				   struct clk *armpll, unsigned long frequency,
+				   int voltage)
+{
+	int ret;
+
+	ret = mtk_cpufreq_set_voltage(info, max(voltage, info->intermediate_voltage));
+	if (ret)
+		goto out;
+	ret = clk_set_parent(info->cpu_clk, info->inter_clk);
+	if (ret)
+		goto out;
+	ret = clk_set_rate(armpll, frequency);
+	if (ret)
+		goto out;
+	ret = clk_set_parent(info->cpu_clk, armpll);
+out:
+	if (ret)
+		info->pre_vproc = 0;
+	info->current_freq = clk_get_rate(info->cpu_clk);
 	return ret;
 }
 
@@ -215,6 +235,11 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 
 	mutex_lock(&info->reg_lock);
 
+	if (info->dvfs_failed) {
+		ret = -EIO;
+		goto out;
+	}
+
 	if (unlikely(info->pre_vproc <= 0))
 		pre_vproc = regulator_get_voltage(info->proc_reg);
 	else
@@ -256,8 +281,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 		if (ret) {
 			dev_err(cpu_dev,
 				"cpu%d: failed to scale up voltage!\n", policy->cpu);
-			mtk_cpufreq_set_voltage(info, pre_vproc);
-			goto out;
+			goto out_failed;
 		}
 	}
 
@@ -266,8 +290,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	if (ret) {
 		dev_err(cpu_dev,
 			"cpu%d: failed to re-parent cpu clock!\n", policy->cpu);
-		mtk_cpufreq_set_voltage(info, pre_vproc);
-		goto out;
+		goto out_failed;
 	}
 
 	/* Set the original PLL to target rate. */
@@ -275,9 +298,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	if (ret) {
 		dev_err(cpu_dev,
 			"cpu%d: failed to scale cpu clock rate!\n", policy->cpu);
-		clk_set_parent(cpu_clk, armpll);
-		mtk_cpufreq_set_voltage(info, pre_vproc);
-		goto out;
+		goto out_failed;
 	}
 
 	/* Set parent of CPU clock back to the original PLL. */
@@ -285,8 +306,7 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 	if (ret) {
 		dev_err(cpu_dev,
 			"cpu%d: failed to re-parent cpu clock!\n", policy->cpu);
-		mtk_cpufreq_set_voltage(info, inter_vproc);
-		goto out;
+		goto out_failed;
 	}
 
 	/*
@@ -298,14 +318,22 @@ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
 		if (ret) {
 			dev_err(cpu_dev,
 				"cpu%d: failed to scale down voltage!\n", policy->cpu);
-			clk_set_parent(cpu_clk, info->inter_clk);
-			clk_set_rate(armpll, pre_freq_hz);
-			clk_set_parent(cpu_clk, armpll);
-			goto out;
+			if (mtk_cpufreq_restore_freq(info, armpll, pre_freq_hz, pre_vproc))
+				dev_err(cpu_dev, "cpu%d: failed to safely restore clock!\n",
+					policy->cpu);
+			goto out_failed;
 		}
 	}
 
 	info->current_freq = freq_hz;
+	goto out;
+
+out_failed:
+	info->dvfs_failed = true;
+	info->pre_vproc = 0;
+	info->current_freq = clk_get_rate(cpu_clk);
+	dev_err(cpu_dev, "cpu%d: DVFS disabled after hardware transition failure\n",
+		policy->cpu);
 
 out:
 	mutex_unlock(&info->reg_lock);
@@ -328,12 +356,18 @@ static int mtk_cpufreq_opp_notifier(struct notifier_block *nb,
 		freq = dev_pm_opp_get_freq(opp);
 
 		mutex_lock(&info->reg_lock);
+		if (info->dvfs_failed) {
+			mutex_unlock(&info->reg_lock);
+			return notifier_from_errno(-EIO);
+		}
 		if (info->current_freq == freq) {
 			volt = dev_pm_opp_get_voltage(opp);
 			ret = mtk_cpufreq_set_voltage(info, volt);
-			if (ret)
+			if (ret) {
+				info->dvfs_failed = true;
 				dev_err(info->cpu_dev,
 					"failed to scale voltage: %d\n", ret);
+			}
 		}
 		mutex_unlock(&info->reg_lock);
 	} else if (event == OPP_EVENT_DISABLE) {

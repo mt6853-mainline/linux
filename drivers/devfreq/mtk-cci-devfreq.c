@@ -34,6 +34,7 @@ struct mtk_ccifreq_drv {
 	struct notifier_block opp_nb;
 	const struct mtk_ccifreq_platform_data *soc_data;
 	int vtrack_max;
+	bool dvfs_failed;
 };
 
 static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
@@ -81,11 +82,8 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 
 			ret = regulator_set_voltage(drv->proc_reg, voltage,
 						    soc_data->proc_max_volt);
-			if (ret) {
-				regulator_set_voltage(drv->sram_reg, pre_vsram,
-						      soc_data->sram_max_volt);
+			if (ret)
 				return ret;
-			}
 		} else {
 			voltage = max(new_voltage,
 				      pre_vsram - soc_data->max_volt_shift);
@@ -102,11 +100,8 @@ static int mtk_ccifreq_set_voltage(struct mtk_ccifreq_drv *drv, int new_voltage)
 
 			ret = regulator_set_voltage(drv->sram_reg, vsram,
 						    soc_data->sram_max_volt);
-			if (ret) {
-				regulator_set_voltage(drv->proc_reg, pre_voltage,
-						      soc_data->proc_max_volt);
+			if (ret)
 				return ret;
-			}
 		}
 
 		pre_voltage = voltage;
@@ -134,10 +129,15 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 	if (!drv)
 		return -EINVAL;
 
-	if (drv->pre_freq == *freq)
-		return 0;
-
 	mutex_lock(&drv->reg_lock);
+	if (drv->dvfs_failed) {
+		ret = -EIO;
+		goto out_unlock;
+	}
+	if (drv->pre_freq == *freq) {
+		ret = 0;
+		goto out_unlock;
+	}
 
 	inter_voltage = drv->inter_voltage;
 	cci_pll = clk_get_parent(drv->cci_clk);
@@ -166,7 +166,7 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 		ret = mtk_ccifreq_set_voltage(drv, target_voltage);
 		if (ret) {
 			dev_err(dev, "failed to scale up voltage\n");
-			goto out_restore_voltage;
+			goto out_failed;
 		}
 	}
 
@@ -174,23 +174,21 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 	ret = clk_set_parent(drv->cci_clk, drv->inter_clk);
 	if (ret) {
 		dev_err(dev, "failed to re-parent cci clock\n");
-		goto out_restore_voltage;
+		goto out_failed;
 	}
 
 	/* set the original clock to target rate. */
 	ret = clk_set_rate(cci_pll, *freq);
 	if (ret) {
 		dev_err(dev, "failed to set cci pll rate: %d\n", ret);
-		clk_set_parent(drv->cci_clk, cci_pll);
-		goto out_restore_voltage;
+		goto out_failed;
 	}
 
 	/* switch the cci clock back to the original clock source. */
 	ret = clk_set_parent(drv->cci_clk, cci_pll);
 	if (ret) {
 		dev_err(dev, "failed to re-parent cci clock\n");
-		mtk_ccifreq_set_voltage(drv, inter_voltage);
-		goto out_unlock;
+		goto out_failed;
 	}
 
 	/*
@@ -201,7 +199,7 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 		ret = mtk_ccifreq_set_voltage(drv, voltage);
 		if (ret) {
 			dev_err(dev, "failed to scale down voltage\n");
-			goto out_unlock;
+			goto out_failed;
 		}
 	}
 
@@ -210,8 +208,10 @@ static int mtk_ccifreq_target(struct device *dev, unsigned long *freq,
 
 	return 0;
 
-out_restore_voltage:
-	mtk_ccifreq_set_voltage(drv, pre_voltage);
+out_failed:
+	drv->dvfs_failed = true;
+	drv->pre_freq = clk_get_rate(drv->cci_clk);
+	dev_err(dev, "DVFS disabled after hardware transition failure\n");
 
 out_unlock:
 	mutex_unlock(&drv->reg_lock);
@@ -224,22 +224,29 @@ static int mtk_ccifreq_opp_notifier(struct notifier_block *nb,
 	struct dev_pm_opp *opp = data;
 	struct mtk_ccifreq_drv *drv;
 	unsigned long freq, volt;
+	int ret = 0;
 
 	drv = container_of(nb, struct mtk_ccifreq_drv, opp_nb);
 
 	if (event == OPP_EVENT_ADJUST_VOLTAGE) {
 		mutex_lock(&drv->reg_lock);
+		if (drv->dvfs_failed) {
+			mutex_unlock(&drv->reg_lock);
+			return notifier_from_errno(-EIO);
+		}
 		freq = dev_pm_opp_get_freq(opp);
 
 		/* current opp item is changed */
 		if (freq == drv->pre_freq) {
 			volt = dev_pm_opp_get_voltage(opp);
-			mtk_ccifreq_set_voltage(drv, volt);
+			ret = mtk_ccifreq_set_voltage(drv, volt);
+			if (ret)
+				drv->dvfs_failed = true;
 		}
 		mutex_unlock(&drv->reg_lock);
 	}
 
-	return 0;
+	return notifier_from_errno(ret);
 }
 
 static struct devfreq_dev_profile mtk_ccifreq_profile = {

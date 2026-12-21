@@ -31,4 +31,12 @@
 /* IOMMU related SMC call */
 #define MTK_SIP_KERNEL_IOMMU_CONTROL	MTK_SIP_SMC_CMD(0x514)
 
+/* EMI MPU control (vendor MTK_SIP_EMIMPU_CONTROL) */
+#define MTK_SIP_EMIMPU_CONTROL		MTK_SIP_SMC_CMD(0x50b)
+
+/* MTK_SIP_EMIMPU_CONTROL sub-commands (vendor emi.h) */
+#define MTK_EMIMPU_SET			0
+#define MTK_EMIMPU_CLEAR		1
+#define MTK_EMIMPU_READ			2
+
 #endif

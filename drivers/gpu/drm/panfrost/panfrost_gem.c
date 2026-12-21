@@ -170,6 +170,7 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 	int ret;
 	size_t size = obj->size;
 	u64 align;
+	struct panfrost_device *pfdev = to_panfrost_device(obj->dev);
 	struct panfrost_gem_object *bo = to_panfrost_bo(obj);
 	unsigned long color = bo->noexec ? PANFROST_BO_NOEXEC : 0;
 	struct panfrost_file_priv *priv = file_priv->driver_priv;
@@ -210,7 +211,12 @@ int panfrost_gem_open(struct drm_gem_object *obj, struct drm_file *file_priv)
 	}
 
 	mutex_lock(&bo->mappings.lock);
-	WARN_ON(bo->base.madv != PANFROST_MADV_WILLNEED);
+	if (bo->base.madv != PANFROST_MADV_WILLNEED) {
+		bo->base.madv = PANFROST_MADV_WILLNEED;
+		mutex_lock(&pfdev->shrinker_lock);
+		list_del_init(&bo->base.madv_list);
+		mutex_unlock(&pfdev->shrinker_lock);
+	}
 	list_add_tail(&mapping->node, &bo->mappings.list);
 	mutex_unlock(&bo->mappings.lock);
 

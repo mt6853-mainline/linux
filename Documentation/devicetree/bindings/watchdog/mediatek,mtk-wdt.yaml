@@ -58,6 +58,12 @@ properties:
     description: Disable sending output reset signal
     type: boolean
 
+  mediatek,disable-boot-watchdog:
+    description: Stop a watchdog already armed by the bootloader during probe.
+      This is intended for bring-up images where userspace cannot disarm the
+      watchdog before its initial timeout expires.
+    type: boolean
+
   mediatek,reset-by-toprgu:
     description: The Top Reset Generation Unit (TOPRGU) generates reset signals
       and distributes them to each IP. If present, the watchdog timer will be

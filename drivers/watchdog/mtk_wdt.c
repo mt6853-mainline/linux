@@ -257,6 +257,8 @@ static int mtk_wdt_ping(struct watchdog_device *wdt_dev)
 	return 0;
 }
 
+static int mtk_wdt_stop(struct watchdog_device *wdt_dev);
+
 static int mtk_wdt_set_timeout(struct watchdog_device *wdt_dev,
 				unsigned int timeout)
 {
@@ -289,11 +291,22 @@ static void mtk_wdt_init(struct watchdog_device *wdt_dev)
 {
 	struct mtk_wdt_dev *mtk_wdt = watchdog_get_drvdata(wdt_dev);
 	void __iomem *wdt_base;
+	u32 mode;
 
 	wdt_base = mtk_wdt->wdt_base;
+	mode = readl(wdt_base + WDT_MODE);
 
-	if (readl(wdt_base + WDT_MODE) & WDT_MODE_EN) {
+	if (mode & WDT_MODE_EN)
 		set_bit(WDOG_HW_RUNNING, &wdt_dev->status);
+
+	if (of_property_read_bool(wdt_dev->parent->of_node,
+				  "mediatek,disable-boot-watchdog")) {
+		mtk_wdt_stop(wdt_dev);
+		clear_bit(WDOG_HW_RUNNING, &wdt_dev->status);
+		dev_info(wdt_dev->parent,
+			 "Stopped bootloader watchdog: MODE %#x -> %#x\n",
+			 mode, readl(wdt_base + WDT_MODE));
+	} else if (mode & WDT_MODE_EN) {
 		mtk_wdt_set_timeout(wdt_dev, wdt_dev->timeout);
 	}
 }
@@ -447,8 +460,9 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 	if (unlikely(err))
 		return err;
 
-	dev_info(dev, "Watchdog enabled (timeout=%d sec, nowayout=%d)\n",
-		 mtk_wdt->wdt_dev.timeout, nowayout);
+	dev_info(dev, "Watchdog registered (timeout=%d sec, nowayout=%d, hw_running=%d)\n",
+		 mtk_wdt->wdt_dev.timeout, nowayout,
+		 watchdog_hw_running(&mtk_wdt->wdt_dev));
 
 	wdt_data = of_device_get_match_data(dev);
 	if (wdt_data) {
@@ -496,7 +510,7 @@ static const struct of_device_id mtk_wdt_dt_ids[] = {
 	{ .compatible = "mediatek,mt6589-wdt" },
 	{ .compatible = "mediatek,mt6735-wdt", .data = &mt6735_data },
 	{ .compatible = "mediatek,mt6795-wdt", .data = &mt6795_data },
-	{ .compatible = "mediatek,mt6853-wdt" },
+	{ .compatible = "mediatek,mt6853-wdt", .data = &mt8192_data },
 	{ .compatible = "mediatek,mt7986-wdt", .data = &mt7986_data },
 	{ .compatible = "mediatek,mt7988-wdt", .data = &mt7988_data },
 	{ .compatible = "mediatek,mt8183-wdt", .data = &mt8183_data },

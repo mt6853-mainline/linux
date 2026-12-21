@@ -386,6 +386,7 @@ void mtu3_start(struct mtu3 *mtu)
 	/* Initialize the default interrupts */
 	mtu3_intr_enable(mtu);
 	mtu->is_active = 1;
+	mtu->soft_disconnected = 0;
 
 	if (mtu->softconnect)
 		mtu3_dev_on_off(mtu, 1);
@@ -401,6 +402,7 @@ void mtu3_stop(struct mtu3 *mtu)
 		mtu3_dev_on_off(mtu, 0);
 
 	mtu->is_active = 0;
+	mtu->soft_disconnected = 0;
 	mtu3_dev_power_down(mtu);
 }
 
@@ -1059,7 +1061,7 @@ bool ssusb_gadget_ip_sleep_check(struct ssusb_mtk *ssusb)
 		return true;
 
 	/* device is started and pullup D+, ip can sleep */
-	if (mtu->is_active && mtu->softconnect)
+	if (mtu->is_active && mtu->softconnect && !mtu->soft_disconnected)
 		return true;
 
 	/* ip can't sleep if not pullup D+ when support device mode */
@@ -1078,8 +1080,10 @@ int ssusb_gadget_suspend(struct ssusb_mtk *ssusb, pm_message_t msg)
 		return -EBUSY;
 
 	/* Perform soft disconnect for system suspend */
-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+	if (mtu->softconnect && !PMSG_IS_AUTO(msg)) {
 		mtu3_dev_on_off(mtu, 0);
+		mtu->soft_disconnected = 1;
+	}
 
 	mtu3_dev_suspend(mtu);
 	synchronize_irq(mtu->irq);
@@ -1097,8 +1101,10 @@ int ssusb_gadget_resume(struct ssusb_mtk *ssusb, pm_message_t msg)
 	mtu3_dev_resume(mtu);
 
 	/* Restore soft connect for system resume */
-	if (mtu->softconnect && !PMSG_IS_AUTO(msg))
+	if (mtu->softconnect && !PMSG_IS_AUTO(msg)) {
 		mtu3_dev_on_off(mtu, 1);
+		mtu->soft_disconnected = 0;
+	}
 
 	return 0;
 }

@@ -41,7 +41,14 @@ struct mt6360_tcpc_info {
 	struct tcpci *tcpci;
 	struct device *dev;
 	int irq;
+	bool vbus_present;
 };
+
+static inline int mt6360_tcpc_read16(struct regmap *regmap,
+				     unsigned int reg, u16 *val)
+{
+	return regmap_raw_read(regmap, reg, val, sizeof(*val));
+}
 
 static inline int mt6360_tcpc_write16(struct regmap *regmap,
 				      unsigned int reg, u16 val)
@@ -129,16 +136,59 @@ static int mt6360_tcpc_init(struct tcpci *tcpci, struct tcpci_data *tdata)
 	return regmap_write(regmap, MT6360_REG_MODECTRL2, 0x7A);
 }
 
+static void mt6360_restart_drp_toggling(struct mt6360_tcpc_info *mti)
+{
+	unsigned int role_ctrl;
+	int ret;
+
+	ret = regmap_read(mti->tdata.regmap, TCPC_ROLE_CTRL, &role_ctrl);
+	if (ret)
+		return;
+
+	/* TCPM only enables DRP while it wants the TCPC to toggle. */
+	if (!(role_ctrl & TCPC_ROLE_CTRL_DRP))
+		return;
+
+	ret = regmap_write(mti->tdata.regmap, TCPC_ROLE_CTRL, role_ctrl);
+	if (ret)
+		return;
+
+	regmap_write(mti->tdata.regmap, TCPC_COMMAND, TCPC_CMD_LOOK4CONNECTION);
+}
+
 static irqreturn_t mt6360_irq(int irq, void *dev_id)
 {
 	struct mt6360_tcpc_info *mti = dev_id;
+	irqreturn_t ret;
+	u16 power_status;
+	bool vbus_present;
 
-	return tcpci_irq(mti->tcpci);
+	if (mt6360_tcpc_read16(mti->tdata.regmap, TCPC_POWER_STATUS, &power_status))
+		vbus_present = mti->vbus_present;
+	else
+		vbus_present = !!(power_status & TCPC_POWER_STATUS_VBUS_PRES);
+
+	ret = tcpci_irq(mti->tcpci);
+
+	/*
+	 * The MT6360 stops its DRP toggle engine while VBUS is present and
+	 * does not resume it by itself when VBUS goes away.  Without this the
+	 * port stays terminated as a sink forever and an OTG adapter (Rd) is
+	 * never detected.  Re-issue LOOK4CONNECTION on VBUS removal while the
+	 * TCPC is still in DRP toggling mode.
+	 */
+	if (mti->vbus_present && !vbus_present)
+		mt6360_restart_drp_toggling(mti);
+
+	mti->vbus_present = vbus_present;
+
+	return ret;
 }
 
 static int mt6360_tcpc_probe(struct platform_device *pdev)
 {
 	struct mt6360_tcpc_info *mti;
+	u16 power_status;
 	int ret;
 
 	mti = devm_kzalloc(&pdev->dev, sizeof(*mti), GFP_KERNEL);
@@ -159,10 +209,12 @@ static int mt6360_tcpc_probe(struct platform_device *pdev)
 
 	mti->tdata.init = mt6360_tcpc_init;
 	mti->tcpci = tcpci_register_port(&pdev->dev, &mti->tdata);
-	if (IS_ERR(mti->tcpci)) {
-		dev_err(&pdev->dev, "Failed to register tcpci port\n");
-		return PTR_ERR(mti->tcpci);
-	}
+	if (IS_ERR(mti->tcpci))
+		return dev_err_probe(&pdev->dev, PTR_ERR(mti->tcpci),
+				     "Failed to register tcpci port\n");
+
+	if (!mt6360_tcpc_read16(mti->tdata.regmap, TCPC_POWER_STATUS, &power_status))
+		mti->vbus_present = !!(power_status & TCPC_POWER_STATUS_VBUS_PRES);
 
 	ret = devm_request_threaded_irq(mti->dev, mti->irq, NULL, mt6360_irq, IRQF_ONESHOT,
 					dev_name(&pdev->dev), mti);
@@ -171,6 +223,17 @@ static int mt6360_tcpc_probe(struct platform_device *pdev)
 		tcpci_unregister_port(mti->tcpci);
 		return ret;
 	}
+
+	/* Unmask TCPC alert interrupts */
+	ret = mt6360_tcpc_write16(mti->tdata.regmap, TCPC_ALERT_MASK,
+				  TCPC_ALERT_TX_SUCCESS | TCPC_ALERT_TX_DISCARDED |
+				  TCPC_ALERT_TX_FAILED | TCPC_ALERT_RX_HARD_RST |
+				  TCPC_ALERT_RX_STATUS | TCPC_ALERT_POWER_STATUS |
+				  TCPC_ALERT_CC_STATUS);
+	if (ret)
+		dev_warn(mti->dev, "Failed to enable TCPC alert mask\n");
+
+	tcpci_irq(mti->tcpci);
 
 	device_init_wakeup(&pdev->dev, true);
 	platform_set_drvdata(pdev, mti);

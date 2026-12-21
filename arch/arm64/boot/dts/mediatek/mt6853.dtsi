@@ -8,6 +8,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/clock/mt6853-clk.h>
+#include <dt-bindings/reset/mt8192-resets.h>
 #include <dt-bindings/power/mediatek,mt6853-power.h>
 
 / {
@@ -175,6 +176,220 @@
 		clock-output-names = "top_disp";
 	};
 
+	gpu_opp_table: opp-table-gpu {
+		compatible = "operating-points-v2";
+
+		opp-218400000 {
+			opp-hz = /bits/ 64 <218400000>;
+			opp-microvolt = <650000>;
+		};
+
+		opp-390000000 {
+			opp-hz = /bits/ 64 <390000000>;
+			opp-microvolt = <675000>;
+		};
+
+		opp-520000000 {
+			opp-hz = /bits/ 64 <520000000>;
+			opp-microvolt = <700000>;
+		};
+
+		opp-650000000 {
+			opp-hz = /bits/ 64 <650000000>;
+			opp-microvolt = <725000>;
+		};
+
+		opp-730000000 {
+			opp-hz = /bits/ 64 <730000000>;
+			opp-microvolt = <750000>;
+		};
+
+		opp-850000000 {
+			opp-hz = /bits/ 64 <850000000>;
+			opp-microvolt = <775000>;
+		};
+
+		opp-932000000 {
+			opp-hz = /bits/ 64 <932000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-950000000 {
+			opp-hz = /bits/ 64 <950000000>;
+			opp-microvolt = <825000>;
+		};
+	};
+
+	cluster0_opp: opp-table-cluster0 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-500000000 {
+			opp-hz = /bits/ 64 <500000000>;
+			opp-microvolt = <650000>;
+		};
+
+		opp-650000000 {
+			opp-hz = /bits/ 64 <650000000>;
+			opp-microvolt = <650000>;
+		};
+
+		opp-703000000 {
+			opp-hz = /bits/ 64 <703000000>;
+			opp-microvolt = <662500>;
+		};
+
+		opp-756000000 {
+			opp-hz = /bits/ 64 <756000000>;
+			opp-microvolt = <675000>;
+		};
+
+		opp-862000000 {
+			opp-hz = /bits/ 64 <862000000>;
+			opp-microvolt = <700000>;
+		};
+
+		opp-968000000 {
+			opp-hz = /bits/ 64 <968000000>;
+			opp-microvolt = <725000>;
+		};
+
+		opp-1048000000 {
+			opp-hz = /bits/ 64 <1048000000>;
+			opp-microvolt = <743750>;
+		};
+
+		opp-1128000000 {
+			opp-hz = /bits/ 64 <1128000000>;
+			opp-microvolt = <762500>;
+		};
+
+		opp-1287000000 {
+			opp-hz = /bits/ 64 <1287000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-1393000000 {
+			opp-hz = /bits/ 64 <1393000000>;
+			opp-microvolt = <825000>;
+		};
+
+		opp-1500000000 {
+			opp-hz = /bits/ 64 <1500000000>;
+			opp-microvolt = <850000>;
+		};
+
+		opp-1645000000 {
+			opp-hz = /bits/ 64 <1645000000>;
+			opp-microvolt = <893750>;
+		};
+
+		opp-1750000000 {
+			opp-hz = /bits/ 64 <1750000000>;
+			opp-microvolt = <925000>;
+		};
+
+		opp-1812000000 {
+			opp-hz = /bits/ 64 <1812000000>;
+			opp-microvolt = <943750>;
+		};
+
+		opp-1916000000 {
+			opp-hz = /bits/ 64 <1916000000>;
+			opp-microvolt = <975000>;
+		};
+
+		opp-2000000000 {
+			opp-hz = /bits/ 64 <2000000000>;
+			opp-microvolt = <1000000>;
+		};
+	};
+
+	cluster1_opp: opp-table-cluster1 {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-725000000 {
+			opp-hz = /bits/ 64 <725000000>;
+			opp-microvolt = <650000>;
+		};
+
+		opp-840000000 {
+			opp-hz = /bits/ 64 <840000000>;
+			opp-microvolt = <675000>;
+		};
+
+		opp-898000000 {
+			opp-hz = /bits/ 64 <898000000>;
+			opp-microvolt = <687500>;
+		};
+
+		opp-985000000 {
+			opp-hz = /bits/ 64 <985000000>;
+			opp-microvolt = <706250>;
+		};
+
+		opp-1042000000 {
+			opp-hz = /bits/ 64 <1042000000>;
+			opp-microvolt = <718750>;
+		};
+
+		opp-1129000000 {
+			opp-hz = /bits/ 64 <1129000000>;
+			opp-microvolt = <737500>;
+		};
+
+		opp-1274000000 {
+			opp-hz = /bits/ 64 <1274000000>;
+			opp-microvolt = <768750>;
+		};
+
+		opp-1418000000 {
+			opp-hz = /bits/ 64 <1418000000>;
+			opp-microvolt = <800000>;
+		};
+
+		opp-1534000000 {
+			opp-hz = /bits/ 64 <1534000000>;
+			opp-microvolt = <825000>;
+		};
+
+		opp-1650000000 {
+			opp-hz = /bits/ 64 <1650000000>;
+			opp-microvolt = <850000>;
+		};
+
+		opp-1837000000 {
+			opp-hz = /bits/ 64 <1837000000>;
+			opp-microvolt = <887500>;
+		};
+
+		opp-1993000000 {
+			opp-hz = /bits/ 64 <1993000000>;
+			opp-microvolt = <918750>;
+		};
+
+		opp-2118000000 {
+			opp-hz = /bits/ 64 <2118000000>;
+			opp-microvolt = <943750>;
+		};
+
+		opp-2210000000 {
+			opp-hz = /bits/ 64 <2210000000>;
+			opp-microvolt = <962500>;
+		};
+
+		opp-2306000000 {
+			opp-hz = /bits/ 64 <2306000000>;
+			opp-microvolt = <981250>;
+		};
+
+		opp-2400000000 {
+			opp-hz = /bits/ 64 <2400000000>;
+			opp-microvolt = <1000000>;
+		};
+	};
+
 	soc {
 		#address-cells = <2>;
 		#size-cells = <2>;
@@ -191,6 +406,13 @@
 			reg = <0x0 0x0c000000 0x0 0x40000>,
 			      <0x0 0x0c040000 0x0 0x200000>;
 			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_LOW>;
+		};
+
+		mcusys: clock-controller@c53a000 {
+			compatible = "mediatek,mt6853-mcusys";
+			reg = <0x0 0x0c53a000 0x0 0x1000>;
+			#clock-cells = <1>;
+			status = "disabled";
 		};
 
 		topckgen: clock-controller@10000000 {
@@ -281,6 +503,36 @@
 
 				power-domain@MT6853_POWER_DOMAIN_CONN {
 					reg = <MT6853_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_AUDIO {
+					reg = <MT6853_POWER_DOMAIN_AUDIO>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_CAM {
+					reg = <MT6853_POWER_DOMAIN_CAM>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_CAM_RAWA {
+					reg = <MT6853_POWER_DOMAIN_CAM_RAWA>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_CAM_RAWB {
+					reg = <MT6853_POWER_DOMAIN_CAM_RAWB>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_ISP {
+					reg = <MT6853_POWER_DOMAIN_ISP>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@MT6853_POWER_DOMAIN_ISP2 {
+					reg = <MT6853_POWER_DOMAIN_ISP2>;
 					#power-domain-cells = <0>;
 				};
 			};
@@ -451,7 +703,9 @@
 			compatible = "mediatek,mt6853-spi", "mediatek,mt6765-spi";
 			reg = <0x0 0x11012000 0x0 0x100>;
 			interrupts = <GIC_SPI 161 IRQ_TYPE_LEVEL_HIGH>;
-			clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+			clocks = <&topckgen CLK_TOP_MAINPLL_D5_D4>,
+				 <&topckgen CLK_TOP_SPI_SEL>,
+				 <&infracfg CLK_INFRA_SPI2>;
 			clock-names = "parent-clk", "sel-clk", "spi-clk";
 			mediatek,pad-select = <0>;
 			#address-cells = <1>;
@@ -533,9 +787,20 @@
 			dr_mode = "peripheral";
 			maximum-speed = "high-speed";
 			mediatek,u3p-dis-msk = <1>;
-			mediatek,force-vbus;
-			mediatek,force-device-mode;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
 			status = "disabled";
+
+			usb_host: usb@11200000 {
+				compatible = "mediatek,mt6853-xhci", "mediatek,mtk-xhci";
+				reg = <0x0 0x11200000 0x0 0x1000>;
+				reg-names = "mac";
+				interrupts = <GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&clk26m>;
+				clock-names = "sys_ck";
+				status = "disabled";
+			};
 		};
 
 		u2phy: t-phy@11e40000 {
@@ -552,6 +817,136 @@
 				clock-names = "ref";
 				#phy-cells = <1>;
 				mediatek,discth = <15>;
+				status = "disabled";
+			};
+		};
+
+		audsys: syscon@11210000 {
+			compatible = "mediatek,mt6853-audsys", "mediatek,mt8192-audsys", "syscon";
+			reg = <0 0x11210000 0 0x2000>;
+			#clock-cells = <1>;
+
+			afe: audio-controller {
+				compatible = "mediatek,mt6853-audio", "mediatek,mt8192-audio";
+				interrupts = <GIC_SPI 202 IRQ_TYPE_LEVEL_HIGH>;
+				resets = <&watchdog MT8192_TOPRGU_AUDIO_SW_RST>;
+				reset-names = "audiosys";
+				mediatek,apmixedsys = <&apmixedsys>;
+				mediatek,infracfg = <&infracfg>;
+				mediatek,topckgen = <&topckgen>;
+				power-domains = <&spm MT6853_POWER_DOMAIN_AUDIO>;
+				clocks = <&audsys CLK_AUD_AFE>,
+					 <&audsys CLK_AUD_DAC>,
+					 <&audsys CLK_AUD_DAC_PREDIS>,
+					 <&audsys CLK_AUD_ADC>,
+					 <&audsys CLK_AUD_ADDA6_ADC>,
+					 <&audsys CLK_AUD_22M>,
+					 <&audsys CLK_AUD_24M>,
+					 <&audsys CLK_AUD_APLL_TUNER>,
+					 <&audsys CLK_AUD_APLL2_TUNER>,
+					 <&audsys CLK_AUD_TDM>,
+					 <&audsys CLK_AUD_TML>,
+					 <&audsys CLK_AUD_NLE>,
+					 <&audsys CLK_AUD_DAC_HIRES>,
+					 <&audsys CLK_AUD_ADC_HIRES>,
+					 <&audsys CLK_AUD_ADC_HIRES_TML>,
+					 <&audsys CLK_AUD_ADDA6_ADC_HIRES>,
+					 <&audsys CLK_AUD_3RD_DAC>,
+					 <&audsys CLK_AUD_3RD_DAC_PREDIS>,
+					 <&audsys CLK_AUD_3RD_DAC_TML>,
+					 <&audsys CLK_AUD_3RD_DAC_HIRES>,
+					 <&infracfg CLK_INFRA_AUDIO>,
+					 <&infracfg CLK_INFRA_AUDIO_26M_B>,
+					 <&topckgen CLK_TOP_AUDIO_SEL>,
+					 <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+					 <&topckgen CLK_TOP_MAINPLL_D4_D4>,
+					 <&topckgen CLK_TOP_AUD_1_SEL>,
+					 <&topckgen CLK_TOP_APLL1>,
+					 <&topckgen CLK_TOP_AUD_2_SEL>,
+					 <&topckgen CLK_TOP_APLL2>,
+					 <&topckgen CLK_TOP_AUD_ENGEN1_SEL>,
+					 <&topckgen CLK_TOP_APLL1_D4>,
+					 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>,
+					 <&topckgen CLK_TOP_APLL2_D4>,
+					 <&topckgen CLK_TOP_APLL_I2S0_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S1_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S2_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S3_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S4_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S5_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S6_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S7_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S8_M_SEL>,
+					 <&topckgen CLK_TOP_APLL_I2S9_M_SEL>,
+					 <&topckgen CLK_TOP_APLL12_DIV0>,
+					 <&topckgen CLK_TOP_APLL12_DIV1>,
+					 <&topckgen CLK_TOP_APLL12_DIV2>,
+					 <&topckgen CLK_TOP_APLL12_DIV3>,
+					 <&topckgen CLK_TOP_APLL12_DIV4>,
+					 <&topckgen CLK_TOP_APLL12_DIVB>,
+					 <&topckgen CLK_TOP_APLL12_DIV5>,
+					 <&topckgen CLK_TOP_APLL12_DIV6>,
+					 <&topckgen CLK_TOP_APLL12_DIV7>,
+					 <&topckgen CLK_TOP_APLL12_DIV8>,
+					 <&topckgen CLK_TOP_APLL12_DIV9>,
+					 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+					 <&clk26m>;
+				clock-names = "aud_afe_clk",
+					      "aud_dac_clk",
+					      "aud_dac_predis_clk",
+					      "aud_adc_clk",
+					      "aud_adda6_adc_clk",
+					      "aud_apll22m_clk",
+					      "aud_apll24m_clk",
+					      "aud_apll1_tuner_clk",
+					      "aud_apll2_tuner_clk",
+					      "aud_tdm_clk",
+					      "aud_tml_clk",
+					      "aud_nle",
+					      "aud_dac_hires_clk",
+					      "aud_adc_hires_clk",
+					      "aud_adc_hires_tml",
+					      "aud_adda6_adc_hires_clk",
+					      "aud_3rd_dac_clk",
+					      "aud_3rd_dac_predis_clk",
+					      "aud_3rd_dac_tml",
+					      "aud_3rd_dac_hires_clk",
+					      "aud_infra_clk",
+					      "aud_infra_26m_clk",
+					      "top_mux_audio",
+					      "top_mux_audio_int",
+					      "top_mainpll_d4_d4",
+					      "top_mux_aud_1",
+					      "top_apll1_ck",
+					      "top_mux_aud_2",
+					      "top_apll2_ck",
+					      "top_mux_aud_eng1",
+					      "top_apll1_d4",
+					      "top_mux_aud_eng2",
+					      "top_apll2_d4",
+					      "top_i2s0_m_sel",
+					      "top_i2s1_m_sel",
+					      "top_i2s2_m_sel",
+					      "top_i2s3_m_sel",
+					      "top_i2s4_m_sel",
+					      "top_i2s5_m_sel",
+					      "top_i2s6_m_sel",
+					      "top_i2s7_m_sel",
+					      "top_i2s8_m_sel",
+					      "top_i2s9_m_sel",
+					      "top_apll12_div0",
+					      "top_apll12_div1",
+					      "top_apll12_div2",
+					      "top_apll12_div3",
+					      "top_apll12_div4",
+					      "top_apll12_divb",
+					      "top_apll12_div5",
+					      "top_apll12_div6",
+					      "top_apll12_div7",
+					      "top_apll12_div8",
+					      "top_apll12_div9",
+					      "top_mux_audio_h",
+					      "top_clk26m_clk";
 				status = "disabled";
 			};
 		};
@@ -601,7 +996,7 @@
 			interrupts = <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -614,7 +1009,7 @@
 			interrupts = <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -627,7 +1022,7 @@
 			interrupts = <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -640,7 +1035,7 @@
 			interrupts = <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -653,7 +1048,7 @@
 			interrupts = <GIC_SPI 116 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -666,7 +1061,7 @@
 			interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -679,7 +1074,7 @@
 			interrupts = <GIC_SPI 118 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -692,7 +1087,7 @@
 			interrupts = <GIC_SPI 119 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -705,7 +1100,7 @@
 			interrupts = <GIC_SPI 120 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -718,7 +1113,7 @@
 			interrupts = <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&clk26m>, <&clk26m>;
 			clock-names = "main", "dma";
-			clock-div = <5>;
+			clock-div = <1>;
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
@@ -759,6 +1154,7 @@
 					<&spm MT6853_POWER_DOMAIN_MFG3>,
 					<&spm MT6853_POWER_DOMAIN_MFG5>;
 			power-domain-names = "core0", "core1", "core2";
+			operating-points-v2 = <&gpu_opp_table>;
 			status = "disabled";
 		};
 
@@ -787,6 +1183,129 @@
 			clock-output-names = "mipi_tx0_pll";
 			#clock-cells = <0>;
 			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		camsys_main: syscon@1a000000 {
+			compatible = "mediatek,mt6853-camsys_main", "syscon";
+			reg = <0x0 0x1a000000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM>;
+		};
+
+		camsys_rawa: syscon@1a04f000 {
+			compatible = "mediatek,mt6853-camsys_rawa", "syscon";
+			reg = <0x0 0x1a04f000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM_RAWA>;
+		};
+
+		camsys_rawb: syscon@1a06f000 {
+			compatible = "mediatek,mt6853-camsys_rawb", "syscon";
+			reg = <0x0 0x1a06f000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM_RAWB>;
+		};
+
+		/*
+		 * ISP5.0 camera core.  The block has two views: the outer
+		 * control view at the base address and the inner ("active")
+		 * view starting 0x8000 bytes later; configuration writes only
+		 * reach the hardware after a double-buffer commit (or by
+		 * writing the inner view directly).
+		 */
+		cam1: isp@1a030000 {
+			compatible = "mediatek,mt6853-isp5";
+			reg = <0x0 0x1a030000 0x0 0x10000>,
+			      <0x0 0x1a004000 0x0 0xa000>,
+			      <0x0 0x11c80000 0x0 0x10000>,
+			      <0x0 0x1a001000 0x0 0x1000>,
+			      <0x0 0x1a00f000 0x0 0x1000>;
+			reg-names = "cam", "seninf", "csi-phy", "larb13", "larb16";
+			interrupts = <GIC_SPI 320 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_SENINF>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&camsys_rawa CLK_CAM_RA_LARBX>,
+				 <&camsys_rawa CLK_CAM_RA_CAM>,
+				 <&camsys_rawa CLK_CAM_RA_CAMTG>;
+			clock-names = "larb13", "cam", "camtg", "seninf", "gals",
+				      "raw_larbx", "raw_cam", "raw_camtg";
+			/*
+			 * CAM_A lives in CAM + CAM_RAWA.  Do not add ISP /
+			 * ISP2 here: those are the ImgSys1/ImgSys2 (DIP/WPE)
+			 * domains and have no clocks enabled by this node,
+			 * which makes their bus-protect ACK time out on
+			 * power-down.
+			 */
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM>,
+					<&spm MT6853_POWER_DOMAIN_CAM_RAWA>;
+			mediatek,camsys = <&camsys_main>;
+			status = "disabled";
+
+			port {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				cam1_in: endpoint@0 {
+					reg = <0>;
+					remote-endpoint = <&imx355_out_isp>;
+				};
+
+				/* Rear OV16A10 (seninf5) on the same CAM_A core:
+				 * the IMGO pixel format picks the profile. */
+				cam1_in_rear: endpoint@1 {
+					reg = <1>;
+					remote-endpoint = <&ov16a10_out_isp>;
+				};
+			};
+		};
+
+		cam2: isp@1a050000 {
+			compatible = "mediatek,mt6853-isp5";
+			reg = <0x0 0x1a050000 0x0 0x10000>,
+			      <0x0 0x1a004000 0x0 0xa000>,
+			      <0x0 0x11c80000 0x0 0x10000>,
+			      <0x0 0x1a001000 0x0 0x1000>,
+			      <0x0 0x1a010000 0x0 0x1000>;
+			reg-names = "cam", "seninf", "csi-phy", "larb13", "larb16";
+			interrupts = <GIC_SPI 321 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_SENINF>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>,
+				 <&camsys_rawb CLK_CAM_RB_LARBX>,
+				 <&camsys_rawb CLK_CAM_RB_CAM>,
+				 <&camsys_rawb CLK_CAM_RB_CAMTG>;
+			clock-names = "larb13", "cam", "camtg", "seninf", "gals",
+				      "raw_larbx", "raw_cam", "raw_camtg";
+			/* CAM_B lives in CAM + CAM_RAWB; see cam1 above. */
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM>,
+					<&spm MT6853_POWER_DOMAIN_CAM_RAWB>;
+			mediatek,camsys = <&camsys_main>;
+			status = "disabled";
+		};
+
+		camsv3: camsv@1a092000 {
+			compatible = "mediatek,mt6853-camsv";
+			reg = <0x0 0x1a092000 0x0 0x1000>,	/* camsv3 */
+			      <0x0 0x1a004000 0x0 0xa000>,	/* seninf top + instances */
+			      <0x0 0x11c80000 0x0 0x10000>,	/* csi-2 rx phy */
+			      <0x0 0x1a001000 0x0 0x1000>;	/* smi larb13 */
+			reg-names = "camsv", "seninf", "csi-phy", "larb13";
+			interrupts = <GIC_SPI 327 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&camsys_main CLK_CAM_M_CAMSV1>,
+				 <&camsys_main CLK_CAM_M_CAM>,
+				 <&camsys_main CLK_CAM_M_CAMTG>,
+				 <&camsys_main CLK_CAM_M_SENINF>,
+				 <&camsys_main CLK_CAM_M_LARB13>,
+				 <&camsys_main CLK_CAM_M_CAM2MM_GALS>;
+			clock-names = "camsv", "cam", "camtg", "seninf", "larb",
+				      "gals";
+			power-domains = <&spm MT6853_POWER_DOMAIN_CAM>;
 			status = "disabled";
 		};
 

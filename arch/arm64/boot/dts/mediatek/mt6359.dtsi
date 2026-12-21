@@ -19,6 +19,10 @@
 			compatible = "mediatek,mt6359-codec";
 		};
 
+		pmic_accdet: accdet {
+			compatible = "mediatek,mt6359-accdet";
+		};
+
 		regulators {
 			compatible = "mediatek,mt6359-regulator";
 

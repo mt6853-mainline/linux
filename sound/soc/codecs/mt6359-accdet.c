@@ -1042,10 +1042,25 @@ err_accdet_wq:
 	return ret;
 }
 
+static const struct of_device_id mt6359_accdet_of_match[] = {
+	{ .compatible = "mediatek,mt6359-accdet", },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6359_accdet_of_match);
+
+static const struct platform_device_id mt6359_accdet_id[] = {
+	{ "mt6359-accdet", 0 },
+	{ "pmic-codec-accdet", 0 },
+	{ }
+};
+MODULE_DEVICE_TABLE(platform, mt6359_accdet_id);
+
 static struct platform_driver mt6359_accdet_driver = {
 	.driver = {
-		.name = "pmic-codec-accdet",
+		.name = "mt6359-accdet",
+		.of_match_table = mt6359_accdet_of_match,
 	},
+	.id_table = mt6359_accdet_id,
 	.probe = mt6359_accdet_probe,
 };
 

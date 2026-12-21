@@ -7,6 +7,7 @@
 //
 
 #include <linux/regmap.h>
+#include <linux/of.h>
 #include <sound/pcm_params.h>
 
 #include "mt8192-afe-common.h"
@@ -407,5 +408,91 @@ int mt8192_dai_pcm_register(struct mtk_base_afe *afe)
 	dai->num_dapm_widgets = ARRAY_SIZE(mtk_dai_pcm_widgets);
 	dai->dapm_routes = mtk_dai_pcm_routes;
 	dai->num_dapm_routes = ARRAY_SIZE(mtk_dai_pcm_routes);
+	return 0;
+}
+
+static const struct snd_pcm_hardware mt6853_speech_hardware = {
+	.info = SNDRV_PCM_INFO_INTERLEAVED | SNDRV_PCM_INFO_MMAP |
+		SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_NO_PERIOD_WAKEUP,
+	.period_bytes_min = 256,
+	.period_bytes_max = 4 * 48 * 1024,
+	.periods_min = 2,
+	.periods_max = 256,
+	.buffer_bytes_max = 4 * 48 * 1024,
+};
+
+static const struct snd_soc_dapm_route mt6853_speech_routes[] = {
+	{"ADDA_DL_CH1", "PCM_2_CAP_CH1", "Hostless Speech DL"},
+	{"ADDA_DL_CH2", "PCM_2_CAP_CH1", "Hostless Speech DL"},
+	{"ADDA_DL_CH2", "PCM_2_CAP_CH2", "Hostless Speech DL"},
+	{"ADDA_DL_CH3", "PCM_2_CAP_CH1", "Hostless Speech DL"},
+	{"ADDA_DL_CH4", "PCM_2_CAP_CH1", "Hostless Speech DL"},
+	{"ADDA_DL_CH4", "PCM_2_CAP_CH2", "Hostless Speech DL"},
+	{"PCM_2_PB_CH1", "ADDA_UL_CH1", "Hostless Speech DL"},
+	{"PCM_2_PB_CH1", "ADDA_UL_CH2", "Hostless Speech DL"},
+	{"PCM_2_PB_CH1", "ADDA_UL_CH3", "Hostless Speech DL"},
+	{"PCM_2_PB_CH2", "ADDA_UL_CH1", "Hostless Speech DL"},
+	{"PCM_2_PB_CH2", "ADDA_UL_CH2", "Hostless Speech DL"},
+	{"PCM_2_PB_CH2", "ADDA_UL_CH3", "Hostless Speech DL"},
+	{"PCM_2_PB_CH3", "ADDA_UL_CH3", "Hostless Speech DL"},
+	{"Hostless Speech UL", NULL, "PCM 2 Capture"},
+	{"Hostless Speech UL", NULL, "ADDA_UL_Mux"},
+	{"Hostless Speech UL", NULL, "ADDA_CH34_UL_Mux"},
+};
+
+static int mt6853_speech_startup(struct snd_pcm_substream *substream,
+				struct snd_soc_dai *dai)
+{
+	int ret;
+
+	ret = snd_soc_set_runtime_hwparams(substream, &mt6853_speech_hardware);
+	if (ret)
+		return ret;
+	return snd_pcm_hw_constraint_integer(substream->runtime,
+					     SNDRV_PCM_HW_PARAM_PERIODS);
+}
+
+static const struct snd_soc_dai_ops mt6853_speech_ops = {
+	.startup = mt6853_speech_startup,
+};
+
+static struct snd_soc_dai_driver mt6853_speech_driver[] = {
+	{
+		.name = "Hostless Speech DAI",
+		.id = MT8192_DAI_HOSTLESS_SPEECH,
+		.playback = {
+			.stream_name = "Hostless Speech DL",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.capture = {
+			.stream_name = "Hostless Speech UL",
+			.channels_min = 1,
+			.channels_max = 2,
+			.rates = MTK_PCM_RATES,
+			.formats = MTK_PCM_FORMATS,
+		},
+		.ops = &mt6853_speech_ops,
+		.symmetric_rate = 1,
+		.symmetric_sample_bits = 1,
+	},
+};
+
+int mt8192_dai_speech_register(struct mtk_base_afe *afe)
+{
+	struct mtk_base_afe_dai *dai;
+
+	if (!of_device_is_compatible(afe->dev->of_node, "mediatek,mt6853-audio"))
+		return 0;
+	dai = devm_kzalloc(afe->dev, sizeof(*dai), GFP_KERNEL);
+	if (!dai)
+		return -ENOMEM;
+	dai->dai_drivers = mt6853_speech_driver;
+	dai->num_dai_drivers = ARRAY_SIZE(mt6853_speech_driver);
+	dai->dapm_routes = mt6853_speech_routes;
+	dai->num_dapm_routes = ARRAY_SIZE(mt6853_speech_routes);
+	list_add(&dai->list, &afe->sub_dais);
 	return 0;
 }

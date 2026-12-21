@@ -62,6 +62,7 @@ enum {
 	MT8192_DAI_PCM_1,
 	MT8192_DAI_PCM_2,
 	MT8192_DAI_TDM,
+	MT8192_DAI_HOSTLESS_SPEECH,
 	MT8192_DAI_NUM,
 };
 
@@ -157,6 +158,7 @@ int mt8192_dai_i2s_register(struct mtk_base_afe *afe);
 int mt8192_dai_hw_gain_register(struct mtk_base_afe *afe);
 int mt8192_dai_src_register(struct mtk_base_afe *afe);
 int mt8192_dai_pcm_register(struct mtk_base_afe *afe);
+int mt8192_dai_speech_register(struct mtk_base_afe *afe);
 int mt8192_dai_tdm_register(struct mtk_base_afe *afe);
 
 int mt8192_dai_i2s_set_share(struct mtk_base_afe *afe, const char *main_i2s_name,

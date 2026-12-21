@@ -2081,12 +2081,13 @@ static int mt8192_afe_runtime_suspend(struct device *dev)
 			   INNER_LOOP_BACK_MODE_MASK_SFT,
 			   0x3f << INNER_LOOP_BACK_MODE_SFT);
 
-	/* cache only */
-	regcache_cache_only(afe->regmap, true);
-	regcache_mark_dirty(afe->regmap);
-
 skip_regmap:
 	mt8192_afe_disable_clock(afe);
+
+	if (afe->regmap && !afe_priv->pm_runtime_bypass_reg_ctl) {
+		regcache_cache_only(afe->regmap, true);
+		regcache_mark_dirty(afe->regmap);
+	}
 	return 0;
 }
 
@@ -2096,6 +2097,9 @@ static int mt8192_afe_runtime_resume(struct device *dev)
 	struct mt8192_afe_private *afe_priv = afe->platform_priv;
 	int ret;
 
+	if (afe->regmap && !afe_priv->pm_runtime_bypass_reg_ctl)
+		regcache_cache_only(afe->regmap, false);
+
 	ret = mt8192_afe_enable_clock(afe);
 	if (ret)
 		return ret;
@@ -2103,7 +2107,6 @@ static int mt8192_afe_runtime_resume(struct device *dev)
 	if (!afe->regmap || afe_priv->pm_runtime_bypass_reg_ctl)
 		goto skip_regmap;
 
-	regcache_cache_only(afe->regmap, false);
 	regcache_sync(afe->regmap);
 
 	/* enable audio sys DCM for power saving */
@@ -2151,6 +2154,7 @@ static const dai_register_cb dai_register_cbs[] = {
 	mt8192_dai_adda_register,
 	mt8192_dai_i2s_register,
 	mt8192_dai_pcm_register,
+	mt8192_dai_speech_register,
 	mt8192_dai_tdm_register,
 	mt8192_dai_memif_register,
 };
@@ -2328,6 +2332,7 @@ static void mt8192_afe_pcm_dev_remove(struct platform_device *pdev)
 
 static const struct of_device_id mt8192_afe_pcm_dt_match[] = {
 	{ .compatible = "mediatek,mt8192-audio", },
+	{ .compatible = "mediatek,mt6853-audio", },
 	{},
 };
 MODULE_DEVICE_TABLE(of, mt8192_afe_pcm_dt_match);

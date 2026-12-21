@@ -371,6 +371,7 @@ static int mt6359_put_volsw(struct snd_kcontrol *kcontrol,
 	struct mt6359_priv *priv = snd_soc_component_get_drvdata(component);
 	struct soc_mixer_control *mc =
 			(struct soc_mixer_control *)kcontrol->private_value;
+	struct snd_ctl_elem_value value = *ucontrol;
 	unsigned int reg = 0;
 	int index = ucontrol->value.integer.value[0];
 	int orig_gain[2], new_gain[2];
@@ -401,7 +402,23 @@ static int mt6359_put_volsw(struct snd_kcontrol *kcontrol,
 		return -EINVAL;
 	}
 
-	ret = snd_soc_put_volsw(kcontrol, ucontrol);
+	/* The playback PGA registers use 0 for the highest gain and 18 for
+	 * the lowest gain, while playback_tlv exposes that range in increasing
+	 * dB order. Convert between the two representations at the ALSA
+	 * boundary and keep ana_gain[] in hardware encoding for DAPM events.
+	 */
+	if (mc->reg == MT6359_ZCD_CON2 || mc->reg == MT6359_ZCD_CON1 ||
+	    mc->reg == MT6359_ZCD_CON3) {
+		value.value.integer.value[0] =
+			mc->max - clamp((long)value.value.integer.value[0],
+					(long)mc->min, (long)mc->max);
+		if (snd_soc_volsw_is_stereo(mc))
+			value.value.integer.value[1] =
+				mc->max - clamp((long)value.value.integer.value[1],
+						(long)mc->min, (long)mc->max);
+	}
+
+	ret = snd_soc_put_volsw(kcontrol, &value);
 	if (ret < 0)
 		return ret;
 
@@ -475,19 +492,19 @@ static int mt6359_get_playback_volsw(struct snd_kcontrol *kcontrol,
 	switch (mc->reg) {
 	case MT6359_ZCD_CON2:
 		ucontrol->value.integer.value[0] =
-			priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL];
+			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTL];
 		ucontrol->value.integer.value[1] =
-			priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTR];
+			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_HPOUTR];
 		break;
 	case MT6359_ZCD_CON1:
 		ucontrol->value.integer.value[0] =
-			priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTL];
+			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTL];
 		ucontrol->value.integer.value[1] =
-			priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTR];
+			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_LINEOUTR];
 		break;
 	case MT6359_ZCD_CON3:
 		ucontrol->value.integer.value[0] =
-			priv->ana_gain[AUDIO_ANALOG_VOLUME_HSOUTL];
+			mc->max - priv->ana_gain[AUDIO_ANALOG_VOLUME_HSOUTL];
 		break;
 	default:
 		return -EINVAL;
@@ -1113,12 +1130,14 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 		/* Enable AUD_CLK */
 		mt6359_set_decoder_clk(priv, true);
 
-		/* Enable Audio DAC  */
-		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON0, 0x0009);
+		/* PECM30 receiver is wired to DAC R (OPPO stock layout). */
+		regmap_update_bits(priv->regmap, MT6359_AUDDEC_ANA_CON0,
+				   RG_AUDDACRPWRUP_VAUDP32_MASK_SFT |
+				   RG_AUD_DAC_PWR_UP_VA32_MASK_SFT, 0x0006);
 		/* Enable low-noise mode of DAC */
 		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON9, 0x0001);
-		/* Switch HS MUX to audio DAC */
-		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON6, 0x009b);
+		/* Switch HS MUX to audio DAC R */
+		regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON6, 0x0097);
 		break;
 	case SND_SOC_DAPM_PRE_PMD:
 		/* HS mux to open */
@@ -1126,9 +1145,10 @@ static int mt_rcv_event(struct snd_soc_dapm_widget *w,
 				   RG_AUDHSMUXINPUTSEL_VAUDP32_MASK_SFT,
 				   RCV_MUX_OPEN);
 
-		/* Disable Audio DAC */
+		/* Disable Audio DAC R */
 		regmap_update_bits(priv->regmap, MT6359_AUDDEC_ANA_CON0,
-				   0x000f, 0x0000);
+				   RG_AUDDACRPWRUP_VAUDP32_MASK_SFT |
+				   RG_AUD_DAC_PWR_UP_VA32_MASK_SFT, 0x0000);
 
 		/* Disable AUD_CLK */
 		mt6359_set_decoder_clk(priv, false);
@@ -1205,8 +1225,10 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 					 __func__, priv->dev_counter[DEVICE_HP]);
 				break;
 			}
-			/* Enable DACL and switch HP MUX to open*/
-			regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON0, 0x3009);
+			/* Enable DACL */
+			regmap_update_bits(priv->regmap, MT6359_AUDDEC_ANA_CON0,
+					   RG_AUDDACLPWRUP_VAUDP32_MASK_SFT |
+					   RG_AUD_DAC_PWL_UP_VA32_MASK_SFT, 0x0009);
 			/* Disable low-noise mode of DAC */
 			regmap_write(priv->regmap, MT6359_AUDDEC_ANA_CON9, 0xf200);
 			usleep_range(100, 120);
@@ -1228,9 +1250,10 @@ static int mt_lo_event(struct snd_soc_dapm_widget *w,
 				   RG_AUDLOLMUXINPUTSEL_VAUDP32_MASK_SFT,
 				   LO_MUX_OPEN);
 
-		/* Disable Audio DAC */
+		/* Disable Audio DAC L */
 		regmap_update_bits(priv->regmap, MT6359_AUDDEC_ANA_CON0,
-				   0x000f, 0x0000);
+				   RG_AUDDACLPWRUP_VAUDP32_MASK_SFT |
+				   RG_AUD_DAC_PWL_UP_VA32_MASK_SFT, 0x0000);
 
 		if (mux == LO_MUX_L_DAC) {
 			/* Disable HP driver core circuits */
@@ -2635,7 +2658,7 @@ static const struct snd_soc_dapm_route mt6359_dapm_routes[] = {
 	{"Headphone R Ext Spk Amp", NULL, "HP Mux"},
 
 	/* Receiver Path */
-	{"RCV Mux", "Voice Playback", "DACL"},
+	{"RCV Mux", "Voice Playback", "DACR"},
 	{"Receiver", NULL, "RCV Mux"},
 };
 

@@ -114,8 +114,15 @@ static void boe_nt36672c_init(struct mipi_dsi_multi_context *ctx)
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x00);
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x24);
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x55, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	/*
+	 * Exit sleep mode (0x11). Per MIPI DCS & NT36672C specifications, wait at least
+	 * 120 ms for internal charge pumps and analog voltages to fully stabilize
+	 * before commanding display on (0x29).
+	 */
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x11);
-	mipi_dsi_msleep(ctx, 10);
+	mipi_dsi_msleep(ctx, 120);
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x29);
 	mipi_dsi_msleep(ctx, 70);
 }
@@ -123,9 +130,8 @@ static void boe_nt36672c_init(struct mipi_dsi_multi_context *ctx)
 static void boe_nt36672c_off(struct mipi_dsi_multi_context *ctx)
 {
 	mipi_dsi_dcs_set_display_off_multi(ctx);
+	mipi_dsi_msleep(ctx, 20);
 	mipi_dsi_dcs_enter_sleep_mode_multi(ctx);
-	mipi_dsi_msleep(ctx, 120);
-	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0x01);
 	mipi_dsi_msleep(ctx, 120);
 }
 
@@ -133,6 +139,10 @@ static int boe_nt36672c_power_off(struct boe_nt36672c *ctx)
 {
 	int i, ret, error = 0;
 
+	/*
+	 * Assert active-low reset before cutting supply rails, matching vendor
+	 * jdi_unprepare().
+	 */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(2000, 3000);
 	for (i = ARRAY_SIZE(ctx->supplies) - 1; i >= 0; i--) {
@@ -171,13 +181,16 @@ static int boe_nt36672c_power_on(struct boe_nt36672c *ctx)
 	}
 	usleep_range(10000, 11000);
 
-	/* Physical reset levels from BOE LK: low, high, low, high. */
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(15000, 16000);
+	/*
+	 * Hardware reset sequence for Novatek NT36672C:
+	 * High (10ms) -> Low (5ms) -> High (10ms).
+	 * Ensures DDIC analog bandgap and internal state machines are fully
+	 * initialized out of sleep/power-on.
+	 */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 11000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-	usleep_range(10000, 11000);
+	usleep_range(5000, 6000);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 11000);
 
@@ -314,25 +327,43 @@ static const struct drm_dsc_config boe_nt36672c_dsc = {
 	},
 };
 
+static int boe_nt36672c_enable(struct drm_panel *panel)
+{
+	return backlight_enable(panel->backlight);
+}
+
+static int boe_nt36672c_disable(struct drm_panel *panel)
+{
+	return backlight_disable(panel->backlight);
+}
+
 static int boe_nt36672c_get_modes(struct drm_panel *panel,
 				  struct drm_connector *connector)
 {
-	struct drm_display_mode *mode;
-	int count;
+	struct drm_display_mode *mode_60, *mode_90;
 
-	count = drm_connector_helper_get_modes_fixed(connector, &boe_nt36672c_mode);
-	mode = drm_mode_duplicate(connector->dev, &boe_nt36672c_mode_90);
-	if (!mode)
-		return count;
+	mode_60 = drm_mode_duplicate(connector->dev, &boe_nt36672c_mode);
+	if (!mode_60)
+		return -ENOMEM;
+	drm_mode_set_name(mode_60);
+	mode_60->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+	drm_mode_probed_add(connector, mode_60);
 
-	drm_mode_set_name(mode);
-	drm_mode_probed_add(connector, mode);
-	return count + 1;
+	mode_90 = drm_mode_duplicate(connector->dev, &boe_nt36672c_mode_90);
+	if (!mode_90)
+		return 1;
+	drm_mode_set_name(mode_90);
+	mode_90->type = DRM_MODE_TYPE_DRIVER;
+	drm_mode_probed_add(connector, mode_90);
+
+	return 2;
 }
 
 static const struct drm_panel_funcs boe_nt36672c_panel_funcs = {
-	.prepare = boe_nt36672c_prepare,
+	.disable = boe_nt36672c_disable,
 	.unprepare = boe_nt36672c_unprepare,
+	.prepare = boe_nt36672c_prepare,
+	.enable = boe_nt36672c_enable,
 	.get_modes = boe_nt36672c_get_modes,
 };
 
@@ -384,7 +415,7 @@ static int boe_nt36672c_probe(struct mipi_dsi_device *dsi)
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get supplies\n");
 
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "Failed to get reset GPIO\n");
 

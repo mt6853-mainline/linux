@@ -698,15 +698,16 @@ config DRM_PANEL_NOVATEK_NT36672A
 	  Tianma panels used in a few Xiaomi Poco F1 mobile phones.
 
 config DRM_PANEL_NOVATEK_NT36672E
-	tristate "Novatek NT36672E DSI panel"
+	tristate "Novatek NT36672E and JDI NT36672C DSI panels"
 	depends on GPIOLIB
 	depends on OF
 	depends on DRM_MIPI_DSI
 	depends on BACKLIGHT_CLASS_DEVICE
 	help
 	  Say Y here if you want to enable support for Novatek NT36672E DSI Video Mode
-	  LCD panel module. The panel has a resolution of 1080x2408 and uses 24 bit
-	  RGB per pixel.
+	  LCD panel module, or the JDI NT36672C D-PHY video-mode panel. The panels
+	  have resolutions of 1080x2408 and 1080x2400, respectively. The JDI panel
+	  requires a display host capable of DSC compression.
 
 config DRM_PANEL_NOVATEK_NT37700F
 	tristate "Novatek NT37700F DSI panel"

@@ -247,6 +247,7 @@ static void mtk_dsc_start(struct device *dev)
 
 	if (priv->mt6853_dsc && priv->dsc) {
 		mtk_ddp_write_mask(NULL, BIT(0), &priv->cmdq_reg, priv->regs, 0x200, BIT(0));
+		mtk_ddp_write_mask(NULL, 0, &priv->cmdq_reg, priv->regs, 0x200, BIT(0) | BIT(1));
 		mtk_ddp_write_mask(NULL, BIT(14), &priv->cmdq_reg, priv->regs,
 				   DISP_REG_DSC_CON, GENMASK(15, 14));
 	}
@@ -259,6 +260,8 @@ static void mtk_dsc_stop(struct device *dev)
 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
 
 	writel_relaxed(0x0, priv->regs + DISP_REG_DSC_CON);
+	if (priv->mt6853_dsc)
+		mtk_ddp_write_mask(NULL, 0, &priv->cmdq_reg, priv->regs, 0x200, BIT(0) | BIT(1));
 }
 
 static void mtk_od_config(struct device *dev, unsigned int w,

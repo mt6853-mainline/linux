@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
 
+#include <linux/backlight.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/module.h>
@@ -33,6 +35,9 @@ struct panel_desc {
 	enum mipi_dsi_pixel_format format;
 	unsigned int lanes;
 	const char *panel_name;
+	bool gpio_power;
+	unsigned int sleep_out_delay_ms;
+	unsigned int display_on_delay_ms;
 	void (*init_sequence)(struct mipi_dsi_multi_context *ctx);
 };
 
@@ -40,6 +45,9 @@ struct nt36672e_panel {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
 	struct gpio_desc *reset_gpio;
+	struct gpio_desc *pm_enable_gpio;
+	struct gpio_desc *bias_pos_gpio;
+	struct gpio_desc *bias_neg_gpio;
 	struct regulator_bulk_data supplies[3];
 	const struct panel_desc *desc;
 };
@@ -357,26 +365,223 @@ static void nt36672e_1080x2408_60hz_init(struct mipi_dsi_multi_context *ctx)
 	mipi_dsi_dcs_write_seq_multi(ctx, 0x55, 0x01);
 }
 
+/* JDI NT36672C commands recovered from the PECM30 stock kernel. */
+static void pecm30_jdi_nt36672c_init(struct mipi_dsi_multi_context *ctx)
+{
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x23);
+	mipi_dsi_msleep(ctx, 1);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x00, 0x80);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x06, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x07, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x08, 0x02);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x09, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x10, 0x82);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x11, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x12, 0x95);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x15, 0x68);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x16, 0x0b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x30, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x31, 0xfd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x32, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x33, 0xf7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x34, 0xf4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0xf0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x36, 0xed);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x37, 0xec);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x38, 0xeb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x39, 0xea);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3a, 0xe9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3b, 0xe8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3d, 0xe7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x3f, 0xe6);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x40, 0xe5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x41, 0xe4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x45, 0xff);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x46, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x47, 0xf2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x48, 0xe8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x49, 0xe4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4a, 0xdc);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4b, 0xd7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4c, 0xd5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4d, 0xd3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4e, 0xd2);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0xd0);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x50, 0xce);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x51, 0xcd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x52, 0xcb);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0xc6);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x54, 0xc3);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa0, 0x11);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xf0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xd2, 0x52);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xb0, 0x00);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc0, 0x03);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc1, 0x89, 0x28, 0x00, 0x08, 0x00, 0xaa, 0x02,
+					 0x0e, 0x00, 0x2b, 0x00, 0x07, 0x0d, 0xb7, 0x0c, 0xb7);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc2, 0x1b, 0xa0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x20);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x18, 0x66);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1b, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x2f, 0x83);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf2, 0x65);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf3, 0x64);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf4, 0x65);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf5, 0x64);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf6, 0x65);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf7, 0x64);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf8, 0x65);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xf9, 0x64);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x24);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc6, 0xc0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x25);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x18, 0x20);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x79, 0x7f);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x26);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x15, 0x04);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x88, 0x04);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x27);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x21, 0xe7);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xe4, 0xda);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xe6, 0x6d);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x2a);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x15, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x16, 0x9b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x19, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1a, 0x18);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1e, 0x54);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x1f, 0x54);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x20, 0x54);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x28, 0xfd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x2a, 0x50);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x2b, 0x03);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x31, 0x42);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x33, 0x25);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x2c);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x36, 0x75);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x37, 0xfa);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x38, 0x2f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x39, 0x72);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4e, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0x9b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x52, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x18);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x57, 0x7e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x58, 0x7e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x59, 0x7e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x61, 0xc8);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x63, 0xee);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x64, 0x03);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x68, 0x87);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6a, 0x0a);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6b, 0xca);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6c, 0x1d);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6d, 0xe5);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6e, 0xc7);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x6f, 0x1e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x70, 0xe4);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x7b, 0x40);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x83, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x84, 0x9b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x87, 0x0e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x88, 0x18);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x8c, 0x3f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x8d, 0x3f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x8e, 0x3f);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x96, 0xfd);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x98, 0x98);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9d, 0x20);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9f, 0x64);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa2, 0x3b);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa4, 0xf9);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa5, 0x3e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0xa6, 0xd6);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x2c);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x4f, 0x2e);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9f, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xe0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x82);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xf0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x5a, 0x00);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xd0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x22);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x54, 0x02);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0xc0);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9c, 0x11);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x9d, 0x11);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xc0, 0x03);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x35, 0x00);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x53, 0x24);
+	mipi_dsi_dcs_write_seq_multi(ctx, 0x55, 0x01);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(ctx, 0xfb, 0x01);
+}
+
 static int nt36672e_power_on(struct nt36672e_panel *ctx)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	int ret;
 
-	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	if (ret < 0) {
-		dev_err(&dsi->dev, "regulator bulk enable failed: %d\n", ret);
-		return ret;
+	if (!ctx->desc->gpio_power) {
+		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		if (ret < 0) {
+			dev_err(&dsi->dev, "regulator bulk enable failed: %d\n", ret);
+			return ret;
+		}
+	}
+
+	if (ctx->pm_enable_gpio) {
+		gpiod_set_value_cansleep(ctx->pm_enable_gpio, 1);
+		usleep_range(2000, 5000);
+	}
+
+	if (ctx->bias_pos_gpio) {
+		gpiod_set_value_cansleep(ctx->bias_pos_gpio, 1);
+		usleep_range(2000, 3000);
+	}
+
+	if (ctx->bias_neg_gpio) {
+		gpiod_set_value_cansleep(ctx->bias_neg_gpio, 1);
+		usleep_range(10000, 20000);
+	}
+
+	if (ctx->desc->gpio_power) {
+		/* Active-low reset: release, assert for 5ms, then release. */
+		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+		usleep_range(5000, 6000);
+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+		usleep_range(5000, 6000);
+		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+		usleep_range(10000, 11000);
+		return 0;
 	}
 
 	/*
 	 * Reset sequence of nt36672e panel requires the panel to be out of reset
 	 * for 10ms, followed by being held in reset for 10ms and then out again.
 	 */
-	gpiod_set_value(ctx->reset_gpio, 1);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(10000, 20000);
-	gpiod_set_value(ctx->reset_gpio, 0);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	usleep_range(10000, 20000);
-	gpiod_set_value(ctx->reset_gpio, 1);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	usleep_range(10000, 20000);
 
 	return 0;
@@ -387,11 +592,26 @@ static int nt36672e_power_off(struct nt36672e_panel *ctx)
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	int ret = 0;
 
-	gpiod_set_value(ctx->reset_gpio, 0);
+	gpiod_set_value_cansleep(ctx->reset_gpio, ctx->desc->gpio_power);
 
-	ret = regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-	if (ret)
-		dev_err(&dsi->dev, "regulator bulk disable failed: %d\n", ret);
+	if (ctx->bias_neg_gpio) {
+		gpiod_set_value_cansleep(ctx->bias_neg_gpio, 0);
+		usleep_range(2000, 3000);
+	}
+
+	if (ctx->bias_pos_gpio) {
+		gpiod_set_value_cansleep(ctx->bias_pos_gpio, 0);
+		usleep_range(2000, 3000);
+	}
+
+	if (ctx->pm_enable_gpio)
+		gpiod_set_value_cansleep(ctx->pm_enable_gpio, 0);
+
+	if (!ctx->desc->gpio_power) {
+		ret = regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+		if (ret)
+			dev_err(&dsi->dev, "regulator bulk disable failed: %d\n", ret);
+	}
 
 	return ret;
 }
@@ -407,11 +627,11 @@ static int nt36672e_on(struct nt36672e_panel *nt36672e)
 		desc->init_sequence(&ctx);
 
 	mipi_dsi_dcs_exit_sleep_mode_multi(&ctx);
-	mipi_dsi_msleep(&ctx, 120);
+	mipi_dsi_msleep(&ctx, desc->sleep_out_delay_ms);
 
 	mipi_dsi_dcs_set_display_on_multi(&ctx);
 
-	mipi_dsi_msleep(&ctx, 100);
+	mipi_dsi_msleep(&ctx, desc->display_on_delay_ms);
 
 	return ctx.accum_err;
 }
@@ -488,7 +708,40 @@ static const struct panel_desc nt36672e_panel_desc = {
 	.format = MIPI_DSI_FMT_RGB888,
 	.lanes = 4,
 	.panel_name = "nt36672e fhd plus panel",
+	.sleep_out_delay_ms = 120,
+	.display_on_delay_ms = 100,
 	.init_sequence = nt36672e_1080x2408_60hz_init,
+};
+
+static const struct drm_display_mode pecm30_jdi_1080x2400_60hz = {
+	.name = "1080x2400",
+	/* Stock 60Hz mode. Requires DSC support in the display host. */
+	.clock = 326420,
+	.hdisplay = 1080,
+	.hsync_start = 1080 + 356,
+	.hsync_end = 1080 + 356 + 22,
+	.htotal = 1080 + 356 + 22 + 22,
+	.vdisplay = 2400,
+	.vsync_start = 2400 + 1291,
+	.vsync_end = 2400 + 1291 + 10,
+	.vtotal = 2400 + 1291 + 10 + 10,
+	.flags = 0,
+};
+
+static const struct panel_desc jdi_nt36672c_panel_desc = {
+	.display_mode = &pecm30_jdi_1080x2400_60hz,
+	.width_mm = 68,
+	.height_mm = 150,
+	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
+		      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET |
+		      MIPI_DSI_CLOCK_NON_CONTINUOUS,
+	.format = MIPI_DSI_FMT_RGB888,
+	.lanes = 4,
+	.panel_name = "jdi nt36672c fhd plus panel",
+	.gpio_power = true,
+	.sleep_out_delay_ms = 10,
+	.display_on_delay_ms = 70,
+	.init_sequence = pecm30_jdi_nt36672c_init,
 };
 
 static int nt36672e_panel_get_modes(struct drm_panel *panel, struct drm_connector *connector)
@@ -516,6 +769,27 @@ static const struct drm_panel_funcs nt36672e_drm_funcs = {
 	.get_modes = nt36672e_panel_get_modes,
 };
 
+static int pecm30_jdi_backlight_update_status(struct backlight_device *bl)
+{
+	struct nt36672e_panel *panel = bl_get_data(bl);
+	struct mipi_dsi_multi_context ctx = { .dsi = panel->dsi };
+
+	if (!panel->panel.prepared)
+		return 0;
+
+	mipi_dsi_generic_write_seq_multi(&ctx, 0xff, 0x10);
+	mipi_dsi_generic_write_seq_multi(&ctx, 0xfb, 0x01);
+	if (ctx.accum_err)
+		return ctx.accum_err;
+
+	return mipi_dsi_dcs_set_display_brightness_large(panel->dsi,
+						       backlight_get_brightness(bl));
+}
+
+static const struct backlight_ops pecm30_jdi_backlight_ops = {
+	.update_status = pecm30_jdi_backlight_update_status,
+};
+
 static int nt36672e_panel_probe(struct mipi_dsi_device *dsi)
 {
 	struct device *dev = &dsi->dev;
@@ -534,19 +808,39 @@ static int nt36672e_panel_probe(struct mipi_dsi_device *dsi)
 		return -ENODEV;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
-		ctx->supplies[i].supply = regulator_names[i];
-		ctx->supplies[i].init_load_uA = regulator_enable_loads[i];
+	if (!ctx->desc->gpio_power) {
+		for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
+			ctx->supplies[i].supply = regulator_names[i];
+			ctx->supplies[i].init_load_uA = regulator_enable_loads[i];
+		}
+
+		ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
+					      ctx->supplies);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to get panel supplies\n");
 	}
 
-	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies),
-			ctx->supplies);
-	if (ret < 0)
-		return ret;
-
-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
+	ctx->reset_gpio = devm_gpiod_get(dev, "reset",
+					 ctx->desc->gpio_power ? GPIOD_OUT_HIGH : GPIOD_OUT_LOW);
 	if (IS_ERR(ctx->reset_gpio))
 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "Failed to get reset-gpios\n");
+
+	if (ctx->desc->gpio_power) {
+		ctx->pm_enable_gpio = devm_gpiod_get(dev, "pm-enable", GPIOD_OUT_LOW);
+		if (IS_ERR(ctx->pm_enable_gpio))
+			return dev_err_probe(dev, PTR_ERR(ctx->pm_enable_gpio),
+					     "Failed to get pm-enable gpio\n");
+
+		ctx->bias_pos_gpio = devm_gpiod_get_index(dev, "bias", 0, GPIOD_OUT_LOW);
+		if (IS_ERR(ctx->bias_pos_gpio))
+			return dev_err_probe(dev, PTR_ERR(ctx->bias_pos_gpio),
+					     "Failed to get positive bias gpio\n");
+
+		ctx->bias_neg_gpio = devm_gpiod_get_index(dev, "bias", 1, GPIOD_OUT_LOW);
+		if (IS_ERR(ctx->bias_neg_gpio))
+			return dev_err_probe(dev, PTR_ERR(ctx->bias_neg_gpio),
+					     "Failed to get negative bias gpio\n");
+	}
 
 	ctx->dsi = dsi;
 	mipi_dsi_set_drvdata(dsi, ctx);
@@ -555,9 +849,24 @@ static int nt36672e_panel_probe(struct mipi_dsi_device *dsi)
 	dsi->format = ctx->desc->format;
 	dsi->mode_flags = ctx->desc->mode_flags;
 
-	ret = drm_panel_of_backlight(&ctx->panel);
-	if (ret)
-		return dev_err_probe(dev, ret, "Failed to get backlight\n");
+	if (ctx->desc->gpio_power) {
+		const struct backlight_properties props = {
+			.type = BACKLIGHT_RAW,
+			.max_brightness = 4095,
+			.brightness = 512,
+		};
+
+		ctx->panel.backlight =
+			devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
+						       &pecm30_jdi_backlight_ops, &props);
+		if (IS_ERR(ctx->panel.backlight))
+			return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
+					     "Failed to register DCS backlight\n");
+	} else {
+		ret = drm_panel_of_backlight(&ctx->panel);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to get backlight\n");
+	}
 
 	ctx->panel.prepare_prev_first = true;
 
@@ -589,6 +898,10 @@ static const struct of_device_id nt36672e_of_match[] = {
 		.compatible = "novatek,nt36672e",
 		.data = &nt36672e_panel_desc,
 	},
+	{
+		.compatible = "jdi,nt36672c,dphy,vdo",
+		.data = &jdi_nt36672c_panel_desc,
+	},
 	{ }
 };
 MODULE_DEVICE_TABLE(of, nt36672e_of_match);
@@ -604,5 +917,5 @@ static struct mipi_dsi_driver nt36672e_panel_driver = {
 module_mipi_dsi_driver(nt36672e_panel_driver);
 
 MODULE_AUTHOR("Ritesh Kumar <quic_riteshk@quicinc.com>");
-MODULE_DESCRIPTION("Novatek NT36672E DSI Panel Driver");
+MODULE_DESCRIPTION("Novatek NT36672E and JDI NT36672C DSI Panel Driver");
 MODULE_LICENSE("GPL");

@@ -18,12 +18,16 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/soc/mediatek/mtk-consys.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/arm-smccc.h>
 
 #define CONSYS_MCU_RESET_CR		0x600
 #define CONSYS_MCU_RESET_VAL		0x1d1e
@@ -39,6 +43,23 @@
 #define CONSYS_HIF_PWR_VAL		0x30000
 #define CONSYS_HIF_ON_CR		0x104
 #define CONSYS_HIF_ON_VAL		0xb7c
+#define CONSYS_HIF_DBG_SEL		0x014
+#define CONSYS_HIF_DBG_SEL_MASK		0x7e
+
+/*
+ * Wi-Fi ("WF") CSR window. The vendor gen4m driver's hif_axi layer maps the
+ * same 0x18000000 window that the wifi@18000000 node describes and reads these
+ * offsets to report HIF state (wlan_drv_gen4m.ko, connac2x2ShowHifInfo).
+ * Reading them does not enable anything: the CONNSYS MCU drives the Wi-Fi
+ * core, so a zero/aborted read means "the WF block is not clocked yet", which
+ * is the expected state until a Wi-Fi driver exists.
+ */
+#define CONSYS_WF_BASE			0x18000000
+#define CONSYS_WF_SIZE			0x100000
+#define CONSYS_WF_HIF_DBG		0x713c
+#define CONSYS_WF_HIF_INFO		0xbc010
+#define CONSYS_WF_HIF_INFO_COUNT	5
+#define CONSYS_WF_TOP_MISC		0xc1144
 
 #define CONSYS_RF_VERSION_CR		0x010
 #define CONSYS_RF_VERSION_EXPECT	0x10090000
@@ -70,6 +91,7 @@
 #define CONSYS_RF_SPI_RD_BUSY		BIT(5)
 #define CONSYS_RF_SPI_PRIMARY_ADDR	0x0000b024
 #define CONSYS_ADIE_MT6631		0x6631
+#define CONSYS_ADIE_MT6635		0x6635
 
 /* mc_usys AHB timeout: vendor CONSYS_AHB_TIMEOUT_EN_VALUE */
 #define CONSYS_AHB_TIMEOUT_REG		0x18002440
@@ -123,6 +145,10 @@
 #define CONSYS_EMI_MCU_OFFSET		0x000000
 #define CONSYS_EMI_BT_OFFSET		0x110000
 #define CONSYS_EMI_WIFI_OFFSET		0x1d0000
+/*
+ * Vendor consys_reset_emi_coredump() clears 0xF0068000..0xF0107FFF, i.e. the
+ * 0xa0000 window starting at offset 0x68000 of the reserved EMI base.
+ */
 #define CONSYS_EMI_SCRATCH_OFFSET	0x068000
 #define CONSYS_EMI_SCRATCH_SIZE		0x0a0000
 
@@ -134,6 +160,7 @@ struct mtk_consys {
 	struct device *dev;
 	void __iomem *mcu_base;
 	void __iomem *hif_base;
+	void __iomem *wf_base;
 	void __iomem *rf_base;
 	void __iomem *rf_tuning_base;
 	void __iomem *bus_base;
@@ -154,6 +181,9 @@ struct mtk_consys {
 	struct clk *ccif_clk;
 	struct clk *btif_clk;
 	struct clk *apdma_clk;
+
+	/* HIF_ON (MCU CUPC R) sampled before system suspend, for resume logs. */
+	u32 suspend_hif_on;
 };
 
 static struct mtk_consys *g_consys;
@@ -164,6 +194,32 @@ bool mtk_consys_is_ready(void)
 	return mtk_consys_ready;
 }
 EXPORT_SYMBOL_GPL(mtk_consys_is_ready);
+
+/**
+ * mtk_consys_get_emi_res - address/size of the shared CONNSYS EMI window
+ * @base: filled with the AP physical base of the reserved EMI region
+ * @size: filled with its size
+ *
+ * The Wi-Fi and Bluetooth firmwares, their ring buffers and the host
+ * status block all live in this window. Consumers outside this driver
+ * (wlan_consys, providing the gen4m driver's gConEmiPhyBase) must use the
+ * very same region, so expose it instead of re-parsing the device tree.
+ *
+ * Returns 0 on success or -ENODEV when CONNSYS has not probed yet.
+ */
+int mtk_consys_get_emi_res(phys_addr_t *base, size_t *size)
+{
+	if (!g_consys || !g_consys->emi_pa)
+		return -ENODEV;
+
+	if (base)
+		*base = g_consys->emi_pa;
+	if (size)
+		*size = g_consys->emi_size;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_get_emi_res);
 
 u32 mtk_consys_get_adie_chipid(void)
 {
@@ -184,7 +240,19 @@ int mtk_consys_bt_paldo_ctrl(bool enable)
 	if (!g_consys || !g_consys->vcn33_1)
 		return -ENODEV;
 
+	/*
+	 * Vendor consys_hw_bt_vcn33_ctrl() returns immediately unless the
+	 * companion die is MT6635 ("6631 not supported"). On this phone the
+	 * A-die is MT6631, whose VCN33_1_BT rail is already enabled by the
+	 * RC-mode setup in pwr_on; touching it here would power the PA down
+	 * again and the subsequent BT function-on handler faults.
+	 */
+	if (enable && g_consys->adie_chipid != 0x6635)
+		return 0;
+
 	if (!enable) {
+		if (g_consys->adie_chipid != 0x6635)
+			return 0;
 		regulator_disable(g_consys->vcn33_1);
 		return 0;
 	}
@@ -199,6 +267,310 @@ int mtk_consys_bt_paldo_ctrl(bool enable)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mtk_consys_bt_paldo_ctrl);
+
+/*
+ * MT6359P RC-mode PMIC setup.
+ *
+ * With CONSYS_RC_MODE_ENABLE the vendor does not rely on the regulator
+ * framework alone: consys_hw_vcn18_ctrl()/consys_hw_vcn33_primary_rc_mode_enable()
+ * additionally program the SRCLKEN hardware-vote bits of VCN18, VCN33_1 and
+ * VCN33_2 ("HW_OP_EN = 1, HW_OP_CFG = 0", SW_LP = 0). These votes are what
+ * keeps the rails up when the MCU switches SRCLKEN during RF calibration.
+ *
+ */
+#define MT6359P_LDO_VCN33_1_CON0	0x1be2
+#define MT6359P_LDO_VCN33_1_OP_EN	0x1be8
+#define MT6359P_LDO_VCN33_1_OP_EN_SET	0x1bea
+#define MT6359P_LDO_VCN33_1_OP_CFG	0x1bee
+#define MT6359P_LDO_VCN33_1_OP_CFG_SET	0x1bf0
+#define MT6359P_LDO_VCN33_2_CON0	0x1c08
+#define MT6359P_LDO_VCN33_2_OP_EN	0x1c0e
+#define MT6359P_LDO_VCN33_2_OP_EN_SET	0x1c10
+#define MT6359P_LDO_VCN33_2_OP_CFG	0x1c14
+#define MT6359P_LDO_VCN33_2_OP_CFG_SET	0x1c16
+#define MT6359P_LDO_VCN13_CON0		0x1c1c
+#define MT6359P_LDO_VCN13_OP_EN_SET	0x1c24
+#define MT6359P_LDO_VCN13_OP_CFG_SET	0x1c2a
+#define MT6359P_LDO_VCN18_CON0		0x1c2e
+#define MT6359P_LDO_VCN18_OP_EN		0x1c34
+#define MT6359P_LDO_VCN18_OP_EN_SET	0x1c36
+#define MT6359P_LDO_VCN18_OP_CFG		0x1c3a
+#define MT6359P_LDO_VCN18_OP_CFG_SET	0x1c3c
+#define MT6359_LDO_LP_BIT		BIT(1)
+
+/*
+ * MT6359 DCXO_CW00 controls the external clock buffers. XO_WCN (buffer 2)
+ * feeds the MT6631 reference clock. The stock configuration leaves it in
+ * "EN_BB_G" mode (bit 3 set, EN_M clear), i.e. gated by the modem. With no
+ * modem running in mainline that gate never opens, so force it to manual
+ * mode and enable it explicitly around RF calibration.
+ */
+#define MT6359_DCXO_CW00		0x0788
+#define MT6359_DCXO_CW00_SET		0x078a
+#define MT6359_DCXO_CW00_CLR		0x078c
+#define MT6359_XO_EXTBUF2_MODE_MASK	0x3
+#define MT6359_XO_EXTBUF2_MODE_SHIFT	3
+#define MT6359_XO_EXTBUF2_EN_M_MASK	0x1
+#define MT6359_XO_EXTBUF2_EN_M_SHIFT	5
+
+static struct regmap *g_pmic_regmap;
+
+static struct regmap *mtk_consys_get_pmic_regmap(void)
+{
+	struct device_node *np;
+	struct platform_device *pdev;
+	struct regmap *map;
+
+	if (g_pmic_regmap)
+		return g_pmic_regmap;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,mt6359");
+	if (!np)
+		return NULL;
+
+	pdev = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!pdev)
+		return NULL;
+
+	/* The MT6397 MFD inherits its regmap from the PMIC wrapper parent. */
+	map = dev_get_regmap(pdev->dev.parent, NULL);
+	if (!map)
+		map = dev_get_regmap(&pdev->dev, NULL);
+
+	g_pmic_regmap = map;
+	return map;
+}
+
+static int mtk_consys_pmic_rc_vote(struct regmap *map,
+				    u32 op_en_reg, u32 op_cfg_reg,
+				    u32 con0_reg, u32 op_en, u32 op_cfg)
+{
+	int bit;
+	int ret;
+
+	for (bit = 0; bit < 32; bit++) {
+		if (!(op_en & BIT(bit)))
+			continue;
+		ret = regmap_write(map, op_en_reg, BIT(bit));
+		if (ret)
+			return ret;
+		ret = regmap_update_bits(map, op_cfg_reg, BIT(bit), BIT(bit) & op_cfg);
+		if (ret)
+			return ret;
+	}
+	return regmap_update_bits(map, con0_reg, MT6359_LDO_LP_BIT, 0);
+}
+
+int mtk_consys_pmic_rc_setup(void)
+{
+	struct regmap *map = mtk_consys_get_pmic_regmap();
+	int ret;
+
+	if (!map)
+		return -EPROBE_DEFER;
+
+	/* VCN18: PMRC_EN[7][6][5][4] */
+	ret = mtk_consys_pmic_rc_vote(map, MT6359P_LDO_VCN18_OP_EN_SET,
+				MT6359P_LDO_VCN18_OP_CFG,
+				MT6359P_LDO_VCN18_CON0,
+				BIT(7) | BIT(6) | BIT(5) | BIT(4), 0);
+	if (ret)
+		return ret;
+
+	/* VCN33_1 (BT PA on MT6631): PMRC_EN[7][6][5][4] */
+	ret = mtk_consys_pmic_rc_vote(map, MT6359P_LDO_VCN33_1_OP_EN_SET,
+				MT6359P_LDO_VCN33_1_OP_CFG,
+				MT6359P_LDO_VCN33_1_CON0,
+				BIT(7) | BIT(6) | BIT(5) | BIT(4), 0);
+	if (ret)
+		return ret;
+
+	/*
+	 * VCN33_2 is the VCN28 rail the calibration reads efuse through. In
+	 * co-clock mode the vendor only votes PMRC_EN[7] and [4]
+	 * (co_clock_flag = 1 in WMT_SOC.cfg skips the [6]/[5] pair).
+	 */
+	ret = mtk_consys_pmic_rc_vote(map, MT6359P_LDO_VCN33_2_OP_EN_SET,
+				MT6359P_LDO_VCN33_2_OP_CFG,
+				MT6359P_LDO_VCN33_2_CON0, BIT(7) | BIT(4), 0);
+	if (ret)
+		return ret;
+
+	{
+		unsigned int v18 = 0, v33_1 = 0, v33_2 = 0, lp18 = 0;
+
+		ret = regmap_read(map, MT6359P_LDO_VCN18_OP_EN, &v18);
+		if (ret)
+			return ret;
+		ret = regmap_read(map, MT6359P_LDO_VCN33_1_OP_EN, &v33_1);
+		if (ret)
+			return ret;
+		ret = regmap_read(map, MT6359P_LDO_VCN33_2_OP_EN, &v33_2);
+		if (ret)
+			return ret;
+		ret = regmap_read(map, MT6359P_LDO_VCN18_CON0, &lp18);
+		if (ret)
+			return ret;
+		pr_info("mtk-consys: PMIC RC votes vcn18=0x%x vcn33_1=0x%x vcn33_2=0x%x vcn18_con0=0x%x\n",
+			v18, v33_1, v33_2, lp18);
+	}
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_pmic_rc_setup);
+
+/*
+ * Force the MT6631 reference clock (XO_WCN / DCXO buffer 2) on. The vendor
+ * clock-buffer driver normally leaves this buffer in BB-gate mode, which
+ * requires a running modem to turn the clock on. Mainline has no modem, so
+ * RF calibration would otherwise run with a dead reference clock.
+ */
+int mtk_consys_xo_wcn_ctrl(bool enable)
+{
+	struct regmap *map = mtk_consys_get_pmic_regmap();
+	unsigned int cw00 = 0;
+	int ret;
+
+	if (!map)
+		return -EPROBE_DEFER;
+
+	/* Switch buffer 2 to manual mode, then drive EN_M directly. */
+	ret = regmap_write(map, MT6359_DCXO_CW00_CLR,
+		     MT6359_XO_EXTBUF2_MODE_MASK << MT6359_XO_EXTBUF2_MODE_SHIFT);
+	if (ret)
+		return ret;
+	if (enable)
+		ret = regmap_write(map, MT6359_DCXO_CW00_SET,
+			     MT6359_XO_EXTBUF2_EN_M_MASK << MT6359_XO_EXTBUF2_EN_M_SHIFT);
+	else
+		ret = regmap_write(map, MT6359_DCXO_CW00_CLR,
+			     MT6359_XO_EXTBUF2_EN_M_MASK << MT6359_XO_EXTBUF2_EN_M_SHIFT);
+	if (ret)
+		return ret;
+
+	ret = regmap_read(map, MT6359_DCXO_CW00, &cw00);
+	if (ret)
+		return ret;
+	pr_info("mtk-consys: XO_WCN %s, DCXO_CW00=0x%04x (mode=%u en_m=%u)\n",
+		enable ? "on" : "off", cw00,
+		(cw00 >> MT6359_XO_EXTBUF2_MODE_SHIFT) & MT6359_XO_EXTBUF2_MODE_MASK,
+		(cw00 >> MT6359_XO_EXTBUF2_EN_M_SHIFT) & MT6359_XO_EXTBUF2_EN_M_MASK);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_xo_wcn_ctrl);
+
+/*
+ * Wi-Fi PALDO, mapped from the vendor's consys_hw_wifi_vcn33_ctrl().
+ *
+ * That function starts with `if (adie != MT6635) return 0;` ("6631 not
+ * supported").  PECM30 reports A-die 0x6631, where the Wi-Fi/BT combo is
+ * fed from the same VCN33_1 rail that consys_hw_vcn18_ctrl() already raises
+ * at CONNSYS power-on, and VCN33_2 stays at its 2.8 V "efuse/VCN28"
+ * setting.  So for this board the vendor touches no rail here and neither
+ * should we: re-programming VCN33_2 to 3.3 V at Wi-Fi power-on would be a
+ * deviation from stock with no vendor code behind it.
+ *
+ * Only the MT6635 companion die has a separate Wi-Fi PA rail
+ * (VCN33_1_WIFI + VCN33_2_WIFI voted through PMRC_EN[6]/[5] and [6] in RC
+ * mode).  Keep that path complete so the driver also behaves correctly if
+ * the die is ever reported as 0x6635, but do not run it on MT6631.
+ */
+int mtk_consys_wifi_paldo_ctrl(bool enable)
+{
+	struct regmap *map;
+	int ret;
+
+	if (!g_consys)
+		return -ENODEV;
+
+	if (g_consys->adie_chipid != CONSYS_ADIE_MT6635) {
+		if (enable)
+			dev_info(g_consys->dev,
+				 "Wi-Fi PALDO: no-op on A-die 0x%04x, VCN33 rails stay as CONNSYS set them\n",
+				 g_consys->adie_chipid);
+		return 0;
+	}
+
+	if (!enable)
+		return 0;
+
+	/*
+	 * RC mode: hardware votes keep the rails up while the MCU switches its
+	 * reference clock.  consys_hw_wifi_vcn33_rc_mode_enable() votes
+	 * PMRC_EN[6] and [5] on VCN33_1 and PMRC_EN[6] on VCN33_2 with
+	 * HW_OP_CFG = 0, and clears SW_LP.
+	 */
+	map = mtk_consys_get_pmic_regmap();
+	if (map) {
+		regmap_write(map, MT6359P_LDO_VCN33_1_OP_EN_SET, BIT(6));
+		regmap_write(map, MT6359P_LDO_VCN33_1_OP_CFG_SET, 0);
+		regmap_write(map, MT6359P_LDO_VCN33_1_OP_EN_SET, BIT(5));
+		regmap_write(map, MT6359P_LDO_VCN33_1_OP_CFG_SET, 0);
+		regmap_update_bits(map, MT6359P_LDO_VCN33_1_CON0,
+				   MT6359_LDO_LP_BIT, 0);
+
+		regmap_write(map, MT6359P_LDO_VCN33_2_OP_EN_SET, BIT(6));
+		regmap_write(map, MT6359P_LDO_VCN33_2_OP_CFG_SET, 0);
+		regmap_update_bits(map, MT6359P_LDO_VCN33_2_CON0,
+				   MT6359_LDO_LP_BIT, 0);
+	}
+
+	if (g_consys->vcn33_1) {
+		regulator_set_voltage(g_consys->vcn33_1, 3300000, 3300000);
+		ret = regulator_enable(g_consys->vcn33_1);
+		if (ret)
+			return ret;
+	}
+
+	if (g_consys->vcn33_2) {
+		regulator_set_voltage(g_consys->vcn33_2, 3300000, 3300000);
+		ret = regulator_enable(g_consys->vcn33_2);
+		if (ret)
+			return ret;
+	}
+
+	dev_info(g_consys->dev, "Wi-Fi PALDO on (MT6635 companion die)\n");
+
+	usleep_range(300, 400);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_wifi_paldo_ctrl);
+
+/*
+ * The MCU exposes a 42-entry PC history through the HIF debug index
+ * register. This is the exact sequence vendor
+ * dump_conn_mcu_pc_log_mt6853() walks: select the slot in 0x14 (bits 6:1),
+ * then read the captured PC from 0x104. Slots 0..40 hold backtrace frames
+ * (index steps by two), slot 41 (0x7e) selects the current PC.
+ */
+#define CONSYS_MCU_PC_LOG_ENTRIES	42
+
+int mtk_consys_mcu_pc_log(u32 *log, unsigned int count)
+{
+	unsigned int i;
+
+	if (!g_consys || !g_consys->hif_base)
+		return -ENODEV;
+	if (!log || !count)
+		return -EINVAL;
+
+	count = min(count, (unsigned int)CONSYS_MCU_PC_LOG_ENTRIES);
+
+	for (i = 0; i < count; i++) {
+		u32 sel = (i < CONSYS_MCU_PC_LOG_ENTRIES - 1) ? i * 2 : 0x7e;
+		u32 val = readl(g_consys->hif_base + CONSYS_HIF_DBG_SEL);
+
+		val = (val & ~CONSYS_HIF_DBG_SEL_MASK) |
+		      (sel & CONSYS_HIF_DBG_SEL_MASK);
+		writel(val, g_consys->hif_base + CONSYS_HIF_DBG_SEL);
+		log[i] = readl(g_consys->hif_base + CONSYS_HIF_ON_CR);
+	}
+
+	return count;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_mcu_pc_log);
 
 int mtk_consys_btif_wakeup(void)
 {
@@ -335,6 +707,70 @@ static int mtk_consys_load_firmware(struct device *dev, void __iomem *emi_va,
 	return 0;
 }
 
+/*
+ * Open the CONNSYS EMI window to the AP and CONNSYS domains.
+ *
+ * The vendor does this from consys_emi_mpu_set_region_protection() using
+ * mtk_emimpu_*(); that driver is absent from mainline, so the same SMC is
+ * issued directly, following the exact ABI of mtk_emimpu_set_protection():
+ *
+ *   - the descriptor is (address >> addr_align) | (region << 24) for the
+ *     start, and (address >> addr_align) | (dgroup << 24) for the end;
+ *   - addr_align is 16, so raw[31:16] is the aligned address;
+ *   - one SMC has to be issued per 8-domain group, with the APC word built
+ *     as 8 x 3-bit permissions, and every domain that is not explicitly
+ *     allowed defaults to FORBIDDEN (5).
+ *
+ * Sending a single word with a zero APC (as an earlier revision did) leaves
+ * all other domains forbidden and, more importantly, the ATF rejects a
+ * descriptor whose end address lacks the group index - which wedges the
+ * CONNSYS MCU so badly that even the patch reset stops answering.
+ */
+#define MTK_EMIMPU_REGION_CONN		27
+#define MTK_EMIMPU_ADDR_ALIGN		16
+#define MTK_EMIMPU_DOMAIN_CNT		16
+#define MTK_EMIMPU_DGROUP_CNT		(MTK_EMIMPU_DOMAIN_CNT / 8)
+#define MTK_EMIMPU_NO_PROTECTION	0
+#define MTK_EMIMPU_FORBIDDEN		5
+#define MTK_EMIMPU_DOMAIN_AP		0
+#define MTK_EMIMPU_DOMAIN_CONN		2
+
+static void mtk_consys_emi_mpu_setup(struct mtk_consys *consys)
+{
+	struct arm_smccc_res res;
+	u32 start_val, group_apc;
+	u64 start, end;
+	int dgroup, domain;
+
+	start = consys->emi_pa;
+	end = consys->emi_pa + consys->emi_size - 1;
+
+	start_val = (u32)(start >> MTK_EMIMPU_ADDR_ALIGN) |
+		    (MTK_EMIMPU_REGION_CONN << 24);
+
+	for (dgroup = MTK_EMIMPU_DGROUP_CNT - 1; dgroup >= 0; dgroup--) {
+		u32 end_val = (u32)(end >> MTK_EMIMPU_ADDR_ALIGN) |
+			      (dgroup << 24);
+
+		group_apc = 0;
+		for (domain = 0; domain < 8; domain++) {
+			unsigned int domain_id = dgroup * 8 + domain;
+			u32 permission = MTK_EMIMPU_FORBIDDEN;
+
+			if (domain_id == MTK_EMIMPU_DOMAIN_AP ||
+			    domain_id == MTK_EMIMPU_DOMAIN_CONN)
+				permission = MTK_EMIMPU_NO_PROTECTION;
+			group_apc |= permission << (domain * 3);
+		}
+
+		arm_smccc_smc(MTK_SIP_EMIMPU_CONTROL, MTK_EMIMPU_SET,
+			      start_val, end_val, group_apc, 0, 0, 0, &res);
+		pr_info("mtk-consys: EMI MPU region %d dgroup %d 0x%llx-0x%llx apc=0x%08x ret=%ld\n",
+			MTK_EMIMPU_REGION_CONN, dgroup, start, end, group_apc,
+			(long)res.a0);
+	}
+}
+
 static void mtk_consys_set_if_pinmux(struct device *dev, bool enable)
 {
 	void __iomem *iocfg;
@@ -355,21 +791,25 @@ static void mtk_consys_set_if_pinmux(struct device *dev, bool enable)
 	}
 
 	if (enable) {
-		/* GPIO 192..199: Mode 1 (CONN_MCU_TRST/TDO/TMS/TCK/TDI/DBGACK/DBGI, CONN_HRST_B) */
+		/*
+		 * Exact vendor consys_set_if_pinmux() sequence:
+		 *   0x10005480 = 0x11111111                (CONN_MCU_* pins)
+		 *   0x10005490 = (old & 0xfffff000) | 0x111  (CONN_WF_CTRL0..2)
+		 *   0x11ea0000 = (old & 0xc003ffff) | 0x08240000 (2 mA driving)
+		 *   0x11ea0010 = (old & 0xffe00000) | 0x1
+		 */
 		writel(0x11111111, iocfg + 0x480);
 
-		/* GPIO 200..202: Mode 1 (CONN_WF_CTRL0..2) */
 		val = readl(iocfg + 0x490);
-		val = (val & ~0xfff) | 0x111;
+		val = (val & 0xfffff000) | 0x111;
 		writel(val, iocfg + 0x490);
 
-		/* Interface driving strengths reverse-engineered from stock consys_set_if_pinmux */
 		val = readl(driving + 0x00);
-		val = (val & ~(0xfff << 18)) | (0x209 << 18);
+		val = (val & 0xc003ffff) | 0x08240000;
 		writel(val, driving + 0x00);
 
 		val = readl(driving + 0x10);
-		val = (val & ~0x1fffff) | 0x1;
+		val = (val & 0xffe00000) | 0x1;
 		writel(val, driving + 0x10);
 	} else {
 		writel(0x0, iocfg + 0x480);
@@ -404,7 +844,15 @@ static void mtk_consys_coclock_init(struct device *dev)
 	dev_info(dev, "Co-clock init: srclken_val=0x%08x\n", srclken_val);
 
 	if (srclken_val & BIT(0)) {
-		u32 val = 0x02080706; /* co-clock enabled */
+		/*
+		 * Vendor consys_set_xo_osc_ctrl() picks the value from
+		 * wmt_plat_soc_co_clock_flag_get(): with co_clock_flag = 1
+		 * (WMT_SOC.cfg on this phone) it programs
+		 * CONSYS_COCLOCK_RC_CTL_1_XO_VALUE, i.e. 0x02080706. The
+		 * TCXO variant (0x02434241) is only used when the flag is 0.
+		 * Stock calibration succeeds with 0x02080706, so match it.
+		 */
+		u32 val = 0x02080706;
 		writel(val, coclock + 0x44);
 		writel(readl(coclock + 0x48) & ~0x10000, coclock + 0x48);
 		writel(val, coclock + 0x4c);
@@ -511,6 +959,145 @@ static void mtk_consys_identify_adie(struct mtk_consys *consys)
 	dev_info(consys->dev, "CONSYS identify A-die: 0x%08x\n", val);
 }
 
+
+
+/*
+ * The vendor detects the companion A-die in a standalone power cycle before
+ * the real BT power-on (mtk_wcn_consys_detect_adie_chipid() runs from
+ * wmt_plat_init(), after probe and before any user opens the chip).  It
+ * powers CONNSYS on, reads the A-die through the RF SPI bridge, and then
+ * powers everything off again.  Keeping the detection inline left the RF SPI
+ * bridge and the A-die control block dirty for the following boot, and the
+ * calibration handler faulted (EVA=0xF000A574).  Reproduce the vendor's
+ * two-stage sequence: mini power cycle here, full power-on below.
+ */
+static int mtk_consys_adie_power_cycle(struct mtk_consys *consys)
+{
+	struct device *dev = consys->dev;
+	void __iomem *spm;
+	void __iomem *toprgu;
+	u32 val;
+	int ret;
+
+	spm = ioremap(SPM_BASE_ADDR, 0x100);
+	if (spm) {
+		writel(readl(spm) | 0x0b160001, spm);
+		iounmap(spm);
+	}
+
+	toprgu = ioremap(TOPRGU_BASE_ADDR, 0x100);
+	if (!toprgu)
+		return -ENOMEM;
+
+	val = readl(toprgu + TOPRGU_WDT_SWSYS_RST_REG);
+	writel((val & 0x00ffffff) | TOPRGU_CONSYS_MCU_RST_BIT | TOPRGU_KEY,
+	       toprgu + TOPRGU_WDT_SWSYS_RST_REG);
+	udelay(100);
+
+	ret = clk_prepare_enable(consys->ccif_clk);
+	if (ret) {
+		iounmap(toprgu);
+		return ret;
+	}
+
+	ret = regulator_set_voltage(consys->vcn18, 1800000, 1800000);
+	if (ret)
+		goto out_clk;
+	ret = regulator_enable(consys->vcn18);
+	if (ret)
+		goto out_clk;
+	udelay(300);
+
+	mtk_consys_set_if_pinmux(dev, true);
+	udelay(150);
+
+	writel(0xff, consys->pericfg_base + PERICFG_CLOCK_SQUARER_CR);
+	writel(0x1, consys->pericfg_base + PERICFG_CON_PWR_ON);
+	usleep_range(10, 20);
+
+	val = readl(consys->infracfg_base + CONSYS_AP2CONN_OSC_EN_REG);
+	writel(val & ~BIT(9), consys->infracfg_base + CONSYS_AP2CONN_OSC_EN_REG);
+	usleep_range(64, 96);
+	writel(val | BIT(9), consys->infracfg_base + CONSYS_AP2CONN_OSC_EN_REG);
+	usleep_range(64, 96);
+
+	ret = readl_poll_timeout(consys->rf_base + CONSYS_RF_VERSION_CR, val,
+				 val == CONSYS_RF_VERSION_EXPECT, 20000, 500000);
+	if (ret)
+		dev_warn(dev, "A-die mini cycle: RF version 0x%08x (ret=%d)\n",
+			 val, ret);
+
+	/* Vendor consys_adie_chipid_checking_flow() programs the AFE words and
+	 * the co-clock XO values while the MCU is still held in reset. */
+	if (consys->rf_tuning_base) {
+		writel(0x0, consys->rf_tuning_base + 0x10);
+		writel(0x144b0160, consys->rf_tuning_base + 0x18);
+		writel(0x10990c13, consys->rf_tuning_base + 0x40);
+		writel(0xcd258051, consys->rf_tuning_base + 0x58);
+		writel(0xc5258251, consys->rf_tuning_base + 0x78);
+		writel(0xc5258251, consys->rf_tuning_base + 0x94);
+		writel(0x10990c13, consys->rf_tuning_base + 0x100);
+	}
+	mtk_consys_coclock_init(dev);
+	mtk_consys_adie_detect(consys);
+
+	/* Vendor powers CONNSYS completely down after the detection. */
+	writel(0x0, consys->pericfg_base + PERICFG_CON_PWR_ON);
+	usleep_range(100, 200);
+	mtk_consys_set_if_pinmux(dev, false);
+	regulator_disable(consys->vcn18);
+	udelay(300);
+
+out_clk:
+	clk_disable_unprepare(consys->ccif_clk);
+	iounmap(toprgu);
+	return ret;
+}
+
+static int mtk_consys_regulators_enable(struct mtk_consys *consys)
+{
+	struct regulator *rails[] = {
+		consys->vcn18, consys->vcn13, consys->vcn33_1, consys->vcn33_2,
+	};
+	const int voltages[] = { 1800000, 1300000, 3300000, 2800000 };
+	int count = ARRAY_SIZE(rails);
+	int index, ret;
+
+	for (index = 0; index < count; index++) {
+		if (index == 1 && consys->adie_chipid != CONSYS_ADIE_MT6635)
+			continue;
+		ret = regulator_set_voltage(rails[index], voltages[index], voltages[index]);
+		if (ret)
+			return ret;
+	}
+
+	for (index = 0; index < count; index++) {
+		if (index == 1 && consys->adie_chipid != CONSYS_ADIE_MT6635)
+			continue;
+		ret = regulator_enable(rails[index]);
+		if (ret)
+			goto disable_rails;
+	}
+	return 0;
+
+disable_rails:
+	while (index-- > 0) {
+		if (index == 1 && consys->adie_chipid != CONSYS_ADIE_MT6635)
+			continue;
+		regulator_disable(rails[index]);
+	}
+	return ret;
+}
+
+static void mtk_consys_regulators_disable(struct mtk_consys *consys)
+{
+	regulator_disable(consys->vcn33_2);
+	regulator_disable(consys->vcn33_1);
+	if (consys->adie_chipid == CONSYS_ADIE_MT6635)
+		regulator_disable(consys->vcn13);
+	regulator_disable(consys->vcn18);
+}
+
 static int mtk_consys_hw_init(struct mtk_consys *consys)
 {
 	struct device *dev = consys->dev;
@@ -519,6 +1106,20 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	void __iomem *ccif4;
 	u32 val;
 	int ret;
+	ret = mtk_consys_pmic_rc_setup();
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to configure PMIC RC votes\n");
+
+	/*
+	 * 0. Detect the A-die exactly like the vendor: a separate mini
+	 * power cycle that ends with CONNSYS powered off.  The real power-on
+	 * below then starts from a clean RF SPI / A-die state.
+	 */
+	ret = mtk_consys_adie_power_cycle(consys);
+	if (ret)
+		return dev_err_probe(dev, ret, "A-die mini power cycle failed\n");
+	dev_info(dev, "A-die detection cycle done: chip id 0x%04x\n",
+		 consys->adie_chipid);
 
 	/* 1. Unlock SPM and hold CONNSYS MCU in reset via TOPRGU */
 	spm = ioremap(SPM_BASE_ADDR, 0x100);
@@ -541,56 +1142,40 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	       toprgu + TOPRGU_WDT_SWSYS_RST_REG);
 	udelay(100);
 
-	/* 2. Turn on PMIC regulators */
-	regulator_set_voltage(consys->vcn13, 1300000, 1300000);
-	regulator_set_voltage(consys->vcn33_1, 3300000, 3300000);
-	regulator_set_voltage(consys->vcn33_2, 2800000, 2800000);
-
-	ret = regulator_enable(consys->vcn18);
+	/* MT6631 (primary) only uses VCN18/VCN33; VCN13 is the secondary
+	 * die rail and must stay off, as in consys_hw_vcn18_ctrl(). */
+	ret = mtk_consys_regulators_enable(consys);
 	if (ret) {
 		iounmap(toprgu);
-		return dev_err_probe(dev, ret, "Failed to enable vcn18\n");
+		return dev_err_probe(dev, ret, "Failed to enable CONNSYS supplies\n");
 	}
 
-	ret = regulator_enable(consys->vcn13);
+	/*
+	 * Stock keeps the CONNSYS clock buffer (XO_WCN / DCXO buffer 2) on
+	 * for the whole powered session; it is opened from
+	 * consys_clock_buffer_ctrl() before the chip-id poll.
+	 */
+	ret = mtk_consys_xo_wcn_ctrl(true);
 	if (ret) {
-		regulator_disable(consys->vcn18);
+		mtk_consys_regulators_disable(consys);
 		iounmap(toprgu);
-		return dev_err_probe(dev, ret, "Failed to enable vcn13\n");
-	}
-
-	ret = regulator_enable(consys->vcn33_1);
-	if (ret) {
-		regulator_disable(consys->vcn13);
-		regulator_disable(consys->vcn18);
-		iounmap(toprgu);
-		return dev_err_probe(dev, ret, "Failed to enable vcn33_1\n");
-	}
-
-	ret = regulator_enable(consys->vcn33_2);
-	if (ret) {
-		regulator_disable(consys->vcn33_1);
-		regulator_disable(consys->vcn13);
-		regulator_disable(consys->vcn18);
-		iounmap(toprgu);
-		return dev_err_probe(dev, ret, "Failed to enable vcn33_2\n");
+		return dev_err_probe(dev, ret, "Failed to enable XO_WCN\n");
 	}
 
 	/* 3. Turn on clocks */
 	ret = clk_prepare_enable(consys->ccif_clk);
 	if (ret) {
-		regulator_disable(consys->vcn33_2);
-		regulator_disable(consys->vcn33_1);
-		regulator_disable(consys->vcn13);
-		regulator_disable(consys->vcn18);
+		mtk_consys_regulators_disable(consys);
 		iounmap(toprgu);
 		return dev_err_probe(dev, ret, "Failed to enable ccif clock\n");
 	}
 
-	if (consys->btif_clk)
-		clk_prepare_enable(consys->btif_clk);
-	if (consys->apdma_clk)
-		clk_prepare_enable(consys->apdma_clk);
+	ret = clk_prepare_enable(consys->btif_clk);
+	if (ret)
+		goto err_disable_ccif;
+	ret = clk_prepare_enable(consys->apdma_clk);
+	if (ret)
+		goto err_disable_btif;
 
 	/* 4. Turn on clock squarer in pericfg and AP2CONN oscillator clock in infracfg */
 	writel(0xff, consys->pericfg_base + PERICFG_CLOCK_SQUARER_CR);
@@ -630,6 +1215,13 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	/* 6. CONNSYS interface pinmux & driving */
 	mtk_consys_set_if_pinmux(dev, true);
 
+	/*
+	 * 6.5 Open the EMI MPU region the vendor's
+	 * consys_emi_mpu_set_region_protection() programs, using the same
+	 * descriptor ABI (see mtk_consys_emi_mpu_setup()).
+	 */
+	mtk_consys_emi_mpu_setup(consys);
+
 	/* 7. Verify CONNSYS RF chip version */
 	ret = readl_poll_timeout(consys->rf_base + CONSYS_RF_VERSION_CR, val,
 				 val == CONSYS_RF_VERSION_EXPECT, 20000, 500000);
@@ -639,7 +1231,13 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	else
 		dev_info(dev, "CONNSYS RF version verified: 0x%08x\n", val);
 
-	/* 8. Configure MT6631 RF PLL tuning registers */
+	/*
+	 * 8.4 Vendor consys_hw_reg_ctrl() programs the MT6631 AFE/analogue
+	 * words from consys_afe_reg_setting() right after the chip-id poll
+	 * and before it releases the MCU reset. Our earlier revision moved
+	 * them after the reset release, where 0x180b3100 read back as 0 -
+	 * match the vendor order instead.
+	 */
 	if (consys->rf_tuning_base) {
 		writel(0x0, consys->rf_tuning_base + 0x10);
 		writel(0x144b0160, consys->rf_tuning_base + 0x18);
@@ -648,10 +1246,13 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 		writel(0xc5258251, consys->rf_tuning_base + 0x78);
 		writel(0xc5258251, consys->rf_tuning_base + 0x94);
 		writel(0x10990c13, consys->rf_tuning_base + 0x100);
+		dev_info(dev, "RF AFE tuning: 0x10=0x%08x 0x18=0x%08x 0x100=0x%08x\n",
+			 readl(consys->rf_tuning_base + 0x10),
+			 readl(consys->rf_tuning_base + 0x18),
+			 readl(consys->rf_tuning_base + 0x100));
 	}
 
-	/* 8.5 Identify the companion A-die and apply its identification bit */
-	mtk_consys_adie_detect(consys);
+	/* 8.5 Apply the A-die identification bit from the mini-cycle result. */
 	mtk_consys_identify_adie(consys);
 
 	/*
@@ -669,8 +1270,15 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 		 consys->top_misc_on_base ?
 		 readl(consys->top_misc_on_base + CONSYS_ACCESS_EMI_HW_MODE) : 0);
 
-	/* 9. Reset CONNSYS MCU runtime data/heap scratch in EMI (640 KB) */
-	memset_io(consys->emi_va + CONSYS_EMI_SCRATCH_OFFSET, 0, CONSYS_EMI_SCRATCH_SIZE);
+	/*
+	 * 9. Reset only the MCU coredump window, exactly like the vendor's
+	 * consys_reset_emi_coredump() (0xF0068000..0xF0107FFF).  The rest of
+	 * the reserved EMI window can carry calibration data shared by the
+	 * WiFi/BT firmware (stock stores the WiFi calibration result at EMI
+	 * offset 0x213580); wiping the whole 4 MiB destroys it before the
+	 * first BT calibration runs.
+	 */
+	memset_io(consys->emi_va + 0x68000, 0, 0x108000 - 0x68000);
 
 	/* 10. Load firmware binaries into EMI reserved memory */
 	ret = mtk_consys_load_firmware(dev, consys->emi_va, CONSYS_FW_MCU,
@@ -731,6 +1339,13 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	}
 	iounmap(toprgu);
 
+	/*
+	 * Publish the global only once the hardware is actually usable.  On
+	 * probe failure devres frees @consys, and leaving g_consys pointing at
+	 * it would turn a later mtk_consys_get_emi_res()/paldo call into a
+	 * use-after-free.  btif_init() below also needs it.
+	 */
+	g_consys = consys;
 	mtk_consys_ready = true;
 
 	/* 19. Initialize BTIF hardware and pulse wakeup */
@@ -739,17 +1354,16 @@ static int mtk_consys_hw_init(struct mtk_consys *consys)
 	return 0;
 
 err_disable_all:
-	if (toprgu)
-		iounmap(toprgu);
 	if (consys->apdma_clk)
 		clk_disable_unprepare(consys->apdma_clk);
+err_disable_btif:
 	if (consys->btif_clk)
 		clk_disable_unprepare(consys->btif_clk);
+err_disable_ccif:
 	clk_disable_unprepare(consys->ccif_clk);
-	regulator_disable(consys->vcn33_2);
-	regulator_disable(consys->vcn33_1);
-	regulator_disable(consys->vcn13);
-	regulator_disable(consys->vcn18);
+	mtk_consys_regulators_disable(consys);
+	if (toprgu)
+		iounmap(toprgu);
 	return ret;
 }
 
@@ -758,6 +1372,13 @@ static void mtk_consys_hw_deinit(struct mtk_consys *consys)
 	void __iomem *toprgu;
 
 	mtk_consys_ready = false;
+	/*
+	 * Drop the global before devres frees @consys.  Consumers such as the
+	 * Wi-Fi WMT shim check mtk_consys_is_ready() first, but keeping the
+	 * pointer around after remove() would still be a use-after-free in
+	 * any path that races with unbind.
+	 */
+	g_consys = NULL;
 
 	/* Put MCU into reset via TOPRGU WDT_SWSYS_RST bit 12 */
 	toprgu = ioremap(TOPRGU_BASE_ADDR, 0x100);
@@ -783,10 +1404,7 @@ static void mtk_consys_hw_deinit(struct mtk_consys *consys)
 	if (consys->btif_clk)
 		clk_disable_unprepare(consys->btif_clk);
 	clk_disable_unprepare(consys->ccif_clk);
-	regulator_disable(consys->vcn33_2);
-	regulator_disable(consys->vcn33_1);
-	regulator_disable(consys->vcn13);
-	regulator_disable(consys->vcn18);
+	mtk_consys_regulators_disable(consys);
 }
 
 #define CONSYS_EMI_MCU_LOG_OFFSET	0x036500
@@ -804,6 +1422,249 @@ static int mtk_consys_mcu_log_show(struct seq_file *s, void *data)
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(mtk_consys_mcu_log);
+
+/*
+ * The MCU writes its assertion context into fixed EMI offsets (paged trace
+ * 0x400, paged dump 0x8400, full dump 0x10400) and keeps a heartbeat in the
+ * CPUPCR register. Both are far more informative than the generic
+ * "<EXCEPTION>" text the patch prints on the STP debug channel.
+ */
+static int mtk_consys_emi_dump_show(struct seq_file *s, void *data)
+{
+	struct mtk_consys *consys = s->private;
+	static const struct {
+		const char *name;
+		size_t offset;
+		size_t size;
+	} regions[] = {
+		/*
+		 * CONSYS_EMI_FW_PHY_BASE (0xF0068000) and the reserved-memory
+		 * base are the same RAM, so the vendor offsets apply directly.
+		 */
+		{ "paged_trace", 0x400, 0x4000 },
+		{ "paged_dump", 0x8400, 0x8000 },
+		{ "full_dump", 0x10400, 0x1e100 },
+		{ "mcu_log", 0x36500, 0x30000 },
+		/*
+		 * Vendor CONSYS_EMI_COREDUMP_OFFSET / _MEM_SIZE. This is where
+		 * the MCU writes the assertion record referenced by the
+		 * "EVA=" field of its <EXCEPTION> message.
+		 */
+		{ "coredump", 0x68000, 0x10000 },
+		/*
+		 * The patched MCU copies the build times of the images it
+		 * actually started into these slots (vendor
+		 * CONSYS_EMI_RAM_*_BUILDTIME_OFFSET). Finding the strings here
+		 * proves the ROM patch really executed.
+		 */
+		{ "buildtime", 0x68300, 0x60 },
+	};
+
+	if (!consys || !consys->emi_va)
+		return -ENODEV;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(regions); i++) {
+		const u8 *p = (const void __force *)(consys->emi_va + regions[i].offset);
+		size_t len = min(regions[i].size, consys->emi_size - regions[i].offset);
+
+		seq_printf(s, "=== %s (offset 0x%zx, %zu bytes) ===\n",
+			   regions[i].name, regions[i].offset, len);
+		seq_hex_dump(s, "", DUMP_PREFIX_OFFSET, 16, 1, p, len, false);
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_emi_dump);
+
+static int mtk_consys_regs_show(struct seq_file *s, void *data)
+{
+	struct mtk_consys *consys = s->private;
+
+	if (!consys)
+		return -ENODEV;
+
+	seq_printf(s, "mcu_reset_cr   (0x18002600) = 0x%08x\n",
+		   readl(consys->mcu_base + CONSYS_MCU_RESET_CR));
+	seq_printf(s, "mcu_pwr_ctl_cr (0x1800216c) = 0x%08x\n",
+		   readl(consys->mcu_base + CONSYS_MCU_PWR_CTL_CR));
+	seq_printf(s, "hif_on         (0x18007104) = 0x%08x\n",
+		   readl(consys->hif_base + CONSYS_HIF_ON_CR));
+	seq_printf(s, "hif_pwr        (0x18007000) = 0x%08x\n",
+		   readl(consys->hif_base + CONSYS_HIF_PWR_CR));
+	if (consys->top_misc_on_base) {
+		seq_printf(s, "adie_identify  (0x180c1130) = 0x%08x\n",
+			   readl(consys->top_misc_on_base +
+				 (CONSYS_IDENTIFY_ADIE_ADDR - CONSYS_TOP_MISC_ON_BASE)));
+		seq_printf(s, "emi_hw_mode    (0x180c1168) = 0x%08x\n",
+			   readl(consys->top_misc_on_base + CONSYS_ACCESS_EMI_HW_MODE));
+	}
+	seq_printf(s, "pericfg_con_pwr(0x10003314) = 0x%08x\n",
+		   readl(consys->pericfg_base + PERICFG_CON_PWR_ON));
+	seq_printf(s, "rf_version     (0x180b1010) = 0x%08x\n",
+		   readl(consys->rf_base + CONSYS_RF_VERSION_CR));
+	seq_printf(s, "cpupcr         (0x18007104) = 0x%08x\n",
+		   readl(consys->hif_base + CONSYS_HIF_ON_CR));
+
+	/*
+	 * Sample CPUPCR a second time: a live MCU keeps incrementing it, a
+	 * halted one leaves it frozen. This distinguishes "the MCU faulted"
+	 * from "the MCU is fine but the WMT handler is stuck".
+	 */
+	mdelay(2);
+	seq_printf(s, "cpupcr again   (0x18007104) = 0x%08x\n",
+		   readl(consys->hif_base + CONSYS_HIF_ON_CR));
+
+	if (consys->rf_spi_base) {
+		u32 die = 0;
+
+		if (!mtk_consys_rf_spi_read(consys, CONSYS_RF_SPI_PRIMARY_ADDR, &die))
+			seq_printf(s, "a-die spi read          = 0x%08x\n", die);
+		else
+			seq_printf(s, "a-die spi read          = <timeout>\n");
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_regs);
+
+/*
+ * Read-only Wi-Fi subsystem snapshot.
+ *
+ * The shipped gen4m driver gives us the shape of the bring-up: hif_axiProbe()
+ * only raises the VCN33_WIFI rails (mtk_wcn_consys_hw_wifi_paldo_ctrl(1)) and
+ * then calls the vendor probe, which maps this same 0x18000000 window and
+ * allocates its TX/RX rings in the wifi-reserve-memory pool. There is no
+ * standalone "switch the radio on" register for us to replay: the CONNSYS MCU
+ * owns the Wi-Fi core, and the AP side only ever speaks PDMA plus MCU commands.
+ *
+ * So what is left to check without a driver is exactly this: does the WF CSR
+ * block answer while CONNSYS is up. A read that traps or returns zero is the
+ * expected answer until someone writes the host half of the stack.
+ */
+static int mtk_consys_wf_show(struct seq_file *s, void *data)
+{
+	struct mtk_consys *consys = s->private;
+
+	if (!consys)
+		return -ENODEV;
+
+	seq_printf(s, "mcu_bt_fw_addr   (0x18002504) = 0x%08x\n",
+		   readl(consys->mcu_base + CONSYS_MCU_BT_FW_ADDR_REG));
+	seq_printf(s, "mcu_wifi_fw_addr (0x18002508) = 0x%08x\n",
+		   readl(consys->mcu_base + CONSYS_MCU_WIFI_FW_ADDR_REG));
+	seq_printf(s, "hif_on           (0x18007104) = 0x%08x\n",
+		   readl(consys->hif_base + CONSYS_HIF_ON_CR));
+
+	if (!consys->wf_base) {
+		seq_puts(s, "wf csr window not mapped\n");
+		return 0;
+	}
+
+	seq_printf(s, "wf_hif_dbg       (0x%08x) = 0x%08x\n",
+		   CONSYS_WF_BASE + CONSYS_WF_HIF_DBG,
+		   readl(consys->wf_base + CONSYS_WF_HIF_DBG));
+	if (consys->top_misc_on_base)
+		seq_printf(s, "wf_top_misc      (0x%08x) = 0x%08x\n",
+			   CONSYS_WF_BASE + CONSYS_WF_TOP_MISC,
+			   readl(consys->top_misc_on_base +
+				 (CONSYS_WF_BASE + CONSYS_WF_TOP_MISC -
+				  CONSYS_TOP_MISC_ON_BASE)));
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_wf);
+
+/*
+ * The five words connac2x2ShowHifInfo() reads sit in a part of the 0x18000000
+ * window that nothing else in this driver touches. If the WF block is clock
+ * gated the read can take an external abort, so it is a separate file: read it
+ * deliberately rather than as part of a routine status dump.
+ */
+static int mtk_consys_wf_info_show(struct seq_file *s, void *data)
+{
+	struct mtk_consys *consys = s->private;
+	u32 i;
+
+	if (!consys || !consys->wf_base)
+		return -ENODEV;
+
+	for (i = 0; i < CONSYS_WF_HIF_INFO_COUNT; i++) {
+		u32 off = CONSYS_WF_HIF_INFO + i * 4;
+
+		seq_printf(s, "wf_hif_info[%u]   (0x%08x) = 0x%08x\n", i,
+			   CONSYS_WF_BASE + off,
+			   readl(consys->wf_base + off));
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_wf_info);
+
+static int mtk_consys_pc_log_show(struct seq_file *s, void *data)
+{
+	struct mtk_consys *consys = s->private;
+	u32 log[CONSYS_MCU_PC_LOG_ENTRIES];
+	int i, ret;
+
+	if (!consys)
+		return -ENODEV;
+
+	ret = mtk_consys_mcu_pc_log(log, ARRAY_SIZE(log));
+	if (ret < 0)
+		return ret;
+
+	for (i = 0; i < ret; i++)
+		seq_printf(s, "pc_log[%02d] sel=0x%02x = 0x%08x\n",
+			   i, i < ret - 1 ? i * 2 : 0x7e, log[i]);
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_pc_log);
+
+/*
+ * Dump the MT6359 DCXO / clock-buffer registers. The vendor clock-buffer
+ * driver programs the output impedance and slew for each buffer from the
+ * device tree; those settings decide whether the MT6631 sees a usable 26 MHz
+ * reference, so they are worth comparing against a stock boot.
+ */
+static int mtk_consys_pmic_show(struct seq_file *s, void *data)
+{
+	static const struct { const char *name; u32 reg; } dcxo[] = {
+		{ "CW00", 0x0788 }, { "CW01", 0x078e }, { "CW02", 0x0790 },
+		{ "CW08", 0x079c }, { "CW09", 0x079e }, { "CW10", 0x07a4 },
+		{ "CW12", 0x07a8 }, { "CW13", 0x07aa }, { "CW15", 0x07ae },
+		{ "CW19", 0x07b6 },
+	};
+	static const struct { const char *name; u32 reg; } ldo[] = {
+		{ "VCN18_CON0", 0x1c2e },   { "VCN33_1_CON0", 0x1be2 },
+		{ "VCN33_2_CON0", 0x1c08 }, { "VCN13_CON0", 0x1c1a },
+		{ "VCN18_OP_EN_SET", 0x1c36 }, { "VCN33_1_OP_EN_SET", 0x1bea },
+		{ "VCN33_2_OP_EN_SET", 0x1c10 },
+	};
+	struct regmap *map = mtk_consys_get_pmic_regmap();
+	unsigned int val;
+	unsigned int i;
+
+	if (!map)
+		return -ENODEV;
+
+	for (i = 0; i < ARRAY_SIZE(dcxo); i++) {
+		if (regmap_read(map, dcxo[i].reg, &val))
+			continue;
+		seq_printf(s, "DCXO_%s (0x%04x) = 0x%04x\n", dcxo[i].name,
+			   dcxo[i].reg, val);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(ldo); i++) {
+		if (regmap_read(map, ldo[i].reg, &val))
+			continue;
+		seq_printf(s, "%-18s (0x%04x) = 0x%04x\n", ldo[i].name,
+			   ldo[i].reg, val);
+	}
+
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(mtk_consys_pmic);
 
 static int mtk_consys_adie_show(struct seq_file *s, void *data)
 {
@@ -856,6 +1717,15 @@ static int mtk_consys_probe(struct platform_device *pdev)
 		if (!consys->bus_base)
 			dev_warn(dev, "Failed to ioremap bus registers at 0x18004000\n");
 	}
+
+	/*
+	 * The Wi-Fi CSR window is not part of this node; take it directly. Only
+	 * used by the read-only /sys/kernel/debug/mtk_consys/wf files.
+	 */
+	consys->wf_base = devm_ioremap(dev, CONSYS_WF_BASE, CONSYS_WF_SIZE);
+	if (!consys->wf_base)
+		dev_warn(dev, "Failed to ioremap Wi-Fi CR window at 0x%08x\n",
+			 CONSYS_WF_BASE);
 
 	consys->infracfg_base = devm_ioremap(dev, 0x10001000, 0x1000);
 	if (!consys->infracfg_base) {
@@ -932,8 +1802,6 @@ static int mtk_consys_probe(struct platform_device *pdev)
 	if (!consys->btif_base)
 		dev_warn(dev, "Failed to ioremap BTIF registers at 0x1100c000\n");
 
-	g_consys = consys;
-
 	rmem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!rmem_np) {
 		dev_err(dev, "Missing memory-region for consys EMI\n");
@@ -975,12 +1843,33 @@ static int mtk_consys_probe(struct platform_device *pdev)
 
 	dev_info(dev, "CONNSYS probe completed successfully!\n");
 
+	/*
+	 * Mark CONNSYS as a wakeup source.  Paired with MTK_SCPD_ACTIVE_WAKEUP
+	 * on the CONN domain, this stops genpd from powering the domain down
+	 * during system suspend (see mtk_consys_suspend() above).
+	 */
+	ret = device_init_wakeup(dev, true);
+	if (ret)
+		dev_warn(dev, "device_init_wakeup(true) failed: %d\n", ret);
+
 	{
 		struct dentry *dbg_dir = debugfs_create_dir("mtk_consys", NULL);
 		debugfs_create_file("mcu_log", 0444, dbg_dir, consys,
 				    &mtk_consys_mcu_log_fops);
 		debugfs_create_file("adie_chipid", 0444, dbg_dir, consys,
 				    &mtk_consys_adie_fops);
+		debugfs_create_file("emi_dump", 0444, dbg_dir, consys,
+				    &mtk_consys_emi_dump_fops);
+		debugfs_create_file("regs", 0444, dbg_dir, consys,
+				    &mtk_consys_regs_fops);
+		debugfs_create_file("wf", 0444, dbg_dir, consys,
+				    &mtk_consys_wf_fops);
+		debugfs_create_file("wf_info", 0444, dbg_dir, consys,
+				    &mtk_consys_wf_info_fops);
+		debugfs_create_file("pc_log", 0444, dbg_dir, consys,
+				    &mtk_consys_pc_log_fops);
+		debugfs_create_file("pmic", 0444, dbg_dir, consys,
+				    &mtk_consys_pmic_fops);
 	}
 
 	return 0;
@@ -990,10 +1879,54 @@ static void mtk_consys_remove(struct platform_device *pdev)
 {
 	struct mtk_consys *consys = platform_get_drvdata(pdev);
 
+	device_init_wakeup(&pdev->dev, false);
 	mtk_consys_hw_deinit(consys);
 	pm_runtime_put_sync(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 }
+
+/*
+ * CONNSYS runs both the Wi-Fi and the Bluetooth firmware out of the EMI
+ * window.  The domain must stay powered while the system is suspended,
+ * otherwise the MCU loses its reset vector and the Wi-Fi MAC comes back to a
+ * dead chip after resume.  device_init_wakeup() + MTK_SCPD_ACTIVE_WAKEUP on
+ * the CONN domain make genpd_finish_suspend() skip the power-down, exactly
+ * like the vendor conninfra consys_platform_spm_conn_ctrl_mt6893() path.
+ */
+static int mtk_consys_suspend(struct device *dev)
+{
+	struct mtk_consys *consys = dev_get_drvdata(dev);
+
+	if (!consys || !consys->hif_base)
+		return 0;
+
+	consys->suspend_hif_on = readl(consys->hif_base + CONSYS_HIF_ON_CR);
+	dev_info(dev, "suspend: hif_on=0x%08x, domain kept on\n",
+		 consys->suspend_hif_on);
+	return 0;
+}
+
+static int mtk_consys_resume(struct device *dev)
+{
+	struct mtk_consys *consys = dev_get_drvdata(dev);
+	u32 hif_on, hif_on_again;
+
+	if (!consys || !consys->hif_base)
+		return 0;
+
+	hif_on = readl(consys->hif_base + CONSYS_HIF_ON_CR);
+	mdelay(2);
+	hif_on_again = readl(consys->hif_base + CONSYS_HIF_ON_CR);
+	dev_info(dev, "resume: hif_on=0x%08x -> 0x%08x (suspend 0x%08x)%s\n",
+		 hif_on, hif_on_again, consys->suspend_hif_on,
+		 hif_on == hif_on_again ? " [MCU PC FROZEN]" : "");
+	return 0;
+}
+
+static const struct dev_pm_ops mtk_consys_pm_ops = {
+	.suspend = mtk_consys_suspend,
+	.resume = mtk_consys_resume,
+};
 
 static const struct of_device_id mtk_consys_of_match[] = {
 	{ .compatible = "mediatek,mt6853-consys" },
@@ -1007,6 +1940,7 @@ static struct platform_driver mtk_consys_driver = {
 	.driver = {
 		.name = "mtk-consys",
 		.of_match_table = mtk_consys_of_match,
+		.pm = &mtk_consys_pm_ops,
 	},
 };
 

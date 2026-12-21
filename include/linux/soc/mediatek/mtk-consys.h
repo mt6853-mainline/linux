@@ -11,6 +11,11 @@ int mtk_consys_btif_wakeup(void);
 int mtk_consys_btif_wait_tx_empty(unsigned int timeout_us);
 u32 mtk_consys_get_adie_chipid(void);
 int mtk_consys_bt_paldo_ctrl(bool enable);
+int mtk_consys_pmic_rc_setup(void);
+int mtk_consys_mcu_pc_log(u32 *log, unsigned int count);
+int mtk_consys_xo_wcn_ctrl(bool enable);
+int mtk_consys_wifi_paldo_ctrl(bool enable);
+int mtk_consys_get_emi_res(phys_addr_t *base, size_t *size);
 #else
 static inline bool mtk_consys_is_ready(void)
 {
@@ -35,6 +40,26 @@ static inline u32 mtk_consys_get_adie_chipid(void)
 static inline int mtk_consys_bt_paldo_ctrl(bool enable)
 {
 	return 0;
+}
+static inline int mtk_consys_pmic_rc_setup(void)
+{
+	return 0;
+}
+static inline int mtk_consys_mcu_pc_log(u32 *log, unsigned int count)
+{
+	return -ENODEV;
+}
+static inline int mtk_consys_xo_wcn_ctrl(bool enable)
+{
+	return 0;
+}
+static inline int mtk_consys_wifi_paldo_ctrl(bool enable)
+{
+	return 0;
+}
+static inline int mtk_consys_get_emi_res(phys_addr_t *base, size_t *size)
+{
+	return -ENODEV;
 }
 #endif
 

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# MediaTek connectivity (Wi-Fi) bring-up for PECM30 / MT6853.
+#
+# The ported gen4m driver lives in this directory once it is imported. Until
+# then only the CONNSYS glue is built, so this symbol stays small and testable.
+
+config MTK_WIFI_CONSYS
+	bool "MT6853 Wi-Fi <-> CONNSYS glue"
+	depends on MTK_CONSYS
+	help
+	  Register/power glue between a Wi-Fi MAC driver and the CONNSYS block
+	  that this platform keeps in mtk-consys.c.
+
+	  On MT6853 the CONNSYS MCU owns the Wi-Fi core: it loads
+	  soc2_0_ram_wifi from EMI and the AP side only speaks PDMA plus MCU
+	  commands. This option builds the layer that a Wi-Fi driver calls to
+	  raise the VCN33_WIFI rails and to hook its probe/remove callbacks,
+	  mirroring what wlan_adaptor/wifi_pwr_on.c does on the MT6895 port.
+
+	  Say N unless you are bringing Wi-Fi up.

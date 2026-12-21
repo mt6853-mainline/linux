@@ -106,6 +106,9 @@ struct btmtkuart_dev {
 	u8	dbg_buf[512];
 	unsigned int dbg_len;
 
+	/* Raw RX tracing, enabled only around the RF calibration command. */
+	bool	rx_trace;
+
 	const struct btmtkuart_data *data;
 	struct hci_uart hu;
 };
@@ -115,15 +118,67 @@ struct btmtkuart_dev {
 #define btmtkuart_is_builtin_soc(bdev)	\
 	!((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
 
+static void btmtkuart_stp_wrap(struct btmtkuart_dev *bdev,
+			     struct sk_buff *skb, u8 type)
+{
+	struct mtk_stp_hdr *shdr;
+	u16 dlen = (skb->len & 0x0fff) | (type << 12);
+	u16 crc = 0;
+
+	if (bdev->stp_full_set)
+		crc = btmtkuart_stp_crc(skb->data, skb->len);
+
+	shdr = skb_push(skb, sizeof(*shdr));
+	shdr->prefix = 0x80;
+	shdr->dlen = cpu_to_be16(dlen);
+	shdr->cs = 0;
+	if (bdev->stp_full_set) {
+		shdr->prefix |= ((bdev->stp_txseq & 0x7) << 3) |
+				(bdev->stp_txack & 0x7);
+		shdr->cs = shdr->prefix + (dlen >> 8) + (dlen & 0xff);
+		bdev->stp_txseq = (bdev->stp_txseq + 1) & 0x7;
+	}
+
+	skb_put_u8(skb, crc & 0xff);
+	skb_put_u8(skb, crc >> 8);
+}
+
+static int btmtkuart_calibration_result(const struct btmtk_wmt_hdr *hdr,
+				       const u8 *data, size_t len)
+{
+	if (hdr->flag)
+		return -EIO;
+	if (!len || le16_to_cpu(hdr->dlen) != len + 1)
+		return -EPROTO;
+
+	return data[0];
+}
+
+static int btmtkuart_recv_wmt(struct btmtkuart_dev *bdev,
+			     const u8 *data, size_t len)
+{
+	if (!bdev->evt_skb) {
+		bdev->evt_skb = bt_skb_alloc(bdev->stp_dlen + len, GFP_ATOMIC);
+		if (!bdev->evt_skb)
+			return -ENOMEM;
+	}
+
+	if (len > skb_tailroom(bdev->evt_skb))
+		return -EMSGSIZE;
+
+	skb_put_data(bdev->evt_skb, data, len);
+	return 0;
+}
+
 static void btmtkuart_tx_wakeup(struct btmtkuart_dev *bdev);
 
 static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 			    struct btmtk_hci_wmt_params *wmt_params)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
-	struct btmtk_hci_wmt_evt_funcc *wmt_evt_funcc;
+	const __be16 *func_status;
 	u32 hlen, status = BTMTK_WMT_INVALID;
-	struct btmtk_hci_wmt_evt *wmt_evt;
+	struct btmtk_wmt_hdr *wmt_evt;
 	struct btmtk_hci_wmt_cmd *wc;
 	struct btmtk_wmt_hdr *hdr;
 	int err;
@@ -157,9 +212,7 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 
 	if (btmtkuart_is_builtin_soc(bdev)) {
 		struct sk_buff *skb;
-		struct mtk_stp_hdr *shdr;
-		u16 dlen_val;
-		int total_len = sizeof(*shdr) + hlen + MTK_STP_TLR_SIZE;
+		int total_len = sizeof(struct mtk_stp_hdr) + hlen + MTK_STP_TLR_SIZE;
 
 		bt_dev_info(hdev, "Builtin WMT sync: op=0x%02x flag=0x%02x dlen=%d (hlen=%d)",
 			    wmt_params->op, wmt_params->flag, wmt_params->dlen, hlen);
@@ -171,39 +224,9 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 			goto err_free_wc;
 		}
 
-		shdr = skb_put(skb, sizeof(*shdr));
-		dlen_val = (hlen & 0x0fff) | (4 << 12);
-
-		if (bdev->stp_full_set) {
-			/*
-			 * Full-set frames carry the TX sequence and the ACK we
-			 * last saw in the prefix, a header checksum in cs, and a
-			 * CRC-16 over the payload in the trailer.
-			 */
-			u8 h0 = 0x80 | ((bdev->stp_txseq & 0x7) << 3) |
-				 (bdev->stp_txack & 0x7);
-			u8 h1 = (dlen_val >> 8) & 0xff;
-			u8 h2 = dlen_val & 0xff;
-			u16 crc;
-
-			shdr->prefix = h0;
-			shdr->dlen = cpu_to_be16(dlen_val);
-			shdr->cs = h0 + h1 + h2;
-
-			skb_put_data(skb, wc, hlen);
-
-			crc = btmtkuart_stp_crc((const u8 *)wc, hlen);
-			skb_put_u8(skb, crc & 0xff);
-			skb_put_u8(skb, crc >> 8);
-		} else {
-			shdr->prefix = 0x80;
-			shdr->dlen = cpu_to_be16(dlen_val);
-			shdr->cs = 0;
-
-			skb_put_data(skb, wc, hlen);
-
-			skb_put_zero(skb, MTK_STP_TLR_SIZE);
-		}
+		skb_reserve(skb, sizeof(struct mtk_stp_hdr));
+		skb_put_data(skb, wc, hlen);
+		btmtkuart_stp_wrap(bdev, skb, 4);
 
 		int total_written = 0, retry = 50;
 
@@ -225,9 +248,6 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 		bt_dev_info(hdev, "Builtin WMT sync: wrote %d of %d bytes",
 			    total_written, skb->len);
 
-		if (bdev->stp_full_set)
-			bdev->stp_txseq = (bdev->stp_txseq + 1) & 0x7;
-
 		kfree_skb(skb);
 	} else {
 		err = __hci_cmd_send(hdev, 0xfc6f, hlen, wc);
@@ -246,8 +266,15 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 	 * will clear that state and with that indicate completion of the
 	 * WMT command.
 	 */
+	/*
+	 * RF calibration is by far the slowest WMT command (the vendor's
+	 * stock log shows ~1.1 s, but a cold first run can take longer), so
+	 * allow more than the generic HCI init timeout before declaring the
+	 * MCU unresponsive.
+	 */
 	err = wait_on_bit_timeout(&bdev->tx_state, BTMTKUART_TX_WAIT_VND_EVT,
-				  TASK_INTERRUPTIBLE, HCI_INIT_TIMEOUT);
+				  TASK_INTERRUPTIBLE,
+				  wmt_params->op == 0x14 ? 30 * HZ : HCI_INIT_TIMEOUT);
 	if (err == -EINTR) {
 		bt_dev_err(hdev, "Execution of wmt command interrupted");
 		clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
@@ -262,77 +289,83 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 	}
 
 	/* Parse and handle the return WMT event */
-	wmt_evt = skb_pull_data(bdev->evt_skb, sizeof(*wmt_evt));
+	wmt_evt = bdev->evt_skb ?
+		skb_pull_data(bdev->evt_skb, sizeof(*wmt_evt)) : NULL;
 	if (!wmt_evt) {
 		bt_dev_err(hdev, "WMT event too short (%u bytes)",
-			   bdev->evt_skb->len);
+			   bdev->evt_skb ? bdev->evt_skb->len : 0);
 		err = -EINVAL;
 		goto err_free_wc;
 	}
 
 	bt_dev_info(hdev, "WMT evt: dir=%d op=0x%02x dlen=%d flag=0x%02x",
-		    wmt_evt->whdr.dir, wmt_evt->whdr.op,
-		    le16_to_cpu(wmt_evt->whdr.dlen), wmt_evt->whdr.flag);
+		    wmt_evt->dir, wmt_evt->op,
+		    le16_to_cpu(wmt_evt->dlen), wmt_evt->flag);
 
-	if (wmt_evt->whdr.op != hdr->op) {
+	if (wmt_evt->dir != 2 ||
+	    le16_to_cpu(wmt_evt->dlen) != bdev->evt_skb->len + 1) {
+		err = -EPROTO;
+		goto err_free_wc;
+	}
+
+	if (wmt_evt->op != hdr->op) {
 		bt_dev_err(hdev, "Wrong op received %d expected %d",
-			   wmt_evt->whdr.op, hdr->op);
+			   wmt_evt->op, hdr->op);
 		err = -EIO;
 		goto err_free_wc;
 	}
 
-	switch (wmt_evt->whdr.op) {
+	switch (wmt_evt->op) {
 	case BTMTK_WMT_SEMAPHORE:
-		if (wmt_evt->whdr.flag == 2)
+		if (wmt_evt->flag == 2)
 			status = BTMTK_WMT_PATCH_UNDONE;
 		else
 			status = BTMTK_WMT_PATCH_DONE;
 		break;
 	case BTMTK_WMT_FUNC_CTRL:
-		if (!skb_pull_data(bdev->evt_skb,
-				   sizeof(wmt_evt_funcc->status))) {
+		func_status = skb_pull_data(bdev->evt_skb, sizeof(*func_status));
+		if (!func_status) {
 			/* A plain enable/disable request is acked with just
 			 * the WMT header and no trailing status word; the
 			 * result is carried in the header's own flag byte.
 			 */
-			status = wmt_evt->whdr.flag ? BTMTK_WMT_ON_UNDONE :
+			status = wmt_evt->flag ? BTMTK_WMT_ON_UNDONE :
 						       BTMTK_WMT_ON_DONE;
 			break;
 		}
 
-		wmt_evt_funcc = (struct btmtk_hci_wmt_evt_funcc *)wmt_evt;
-		if (be16_to_cpu(wmt_evt_funcc->status) == 0x404)
+		if (get_unaligned_be16(func_status) == 0x404)
 			status = BTMTK_WMT_ON_DONE;
-		else if (be16_to_cpu(wmt_evt_funcc->status) == 0x420)
+		else if (get_unaligned_be16(func_status) == 0x420)
 			status = BTMTK_WMT_ON_PROGRESS;
 		else
 			status = BTMTK_WMT_ON_UNDONE;
 		break;
 	case BTMTK_WMT_REGISTER:
-		if (le16_to_cpu(wmt_evt->whdr.dlen) >= 12) {
-			struct btmtk_hci_wmt_evt_reg *wmt_evt_reg =
-				(struct btmtk_hci_wmt_evt_reg *)wmt_evt;
-			status = le32_to_cpu(wmt_evt_reg->val);
+		if (bdev->evt_skb->len >= 11) {
+			status = get_unaligned_le32(bdev->evt_skb->data + 7);
 			bt_dev_info(hdev, "WMT REGISTER: addr=0x%08x, val=0x%08x",
-				    le32_to_cpu(wmt_evt_reg->addr), status);
+				    get_unaligned_le32(bdev->evt_skb->data + 3), status);
 		} else {
-			status = wmt_evt->whdr.flag;
+			status = wmt_evt->flag;
 			bt_dev_info(hdev, "WMT REGISTER: flag=%u (dlen=%u)",
-				    status, le16_to_cpu(wmt_evt->whdr.dlen));
+				    status, le16_to_cpu(wmt_evt->dlen));
 		}
 		break;
 	case BTMTK_WMT_PATCH_DWNLD:
 	case BTMTK_WMT_RST:
 	case BTMTK_WMT_TEST:
 	case BTMTK_WMT_HIF:
-		status = wmt_evt->whdr.flag;
+		status = wmt_evt->flag;
 		break;
 	case 0x14:	/* RF calibration */
-		/* Result byte follows the WMT header status byte. */
-		if (skb_pull_data(bdev->evt_skb, 1) && bdev->evt_skb->len)
-			status = bdev->evt_skb->data[0];
-		else
-			status = wmt_evt->whdr.flag;
+		err = btmtkuart_calibration_result(wmt_evt,
+						  bdev->evt_skb->data,
+						  bdev->evt_skb->len);
+		if (err < 0)
+			goto err_free_wc;
+		status = err;
+		err = 0;
 		break;
 	}
 
@@ -352,24 +385,27 @@ static int btmtkuart_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
 	struct hci_event_hdr *hdr = (void *)skb->data;
+	u8 event = hdr->evt;
 	int err;
 
 	/* When someone waits for the WMT event, the skb is being cloned
 	 * and being processed the events from there then.
 	 */
-	if (test_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state)) {
+	if (event == HCI_EV_WMT &&
+	    test_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state)) {
 		bdev->evt_skb = skb_clone(skb, GFP_KERNEL);
 		if (!bdev->evt_skb) {
 			err = -ENOMEM;
 			goto err_out;
 		}
+		skb_pull(bdev->evt_skb, sizeof(*hdr));
 	}
 
 	err = hci_recv_frame(hdev, skb);
 	if (err < 0)
 		goto err_free_skb;
 
-	if (hdr->evt == HCI_EV_WMT) {
+	if (event == HCI_EV_WMT) {
 		if (test_and_clear_bit(BTMTKUART_TX_WAIT_VND_EVT,
 				       &bdev->tx_state)) {
 			/* Barrier to sync with other CPUs */
@@ -494,7 +530,11 @@ mtk_stp_split(struct btmtkuart_dev *bdev, const unsigned char *data, int count,
 			 * frame whose sequence is non-zero.
 			 */
 			if ((shdr->prefix & 0xc0) == 0x80 &&
-			    (raw_dlen & 0x0fff) <= 2048) {
+			    (raw_dlen & 0x0fff) <= 2048 &&
+			    ((!bdev->stp_full_set && shdr->prefix == 0x80 &&
+			      shdr->cs == 0) ||
+			     shdr->cs == (u8)(shdr->prefix + (raw_dlen >> 8) +
+					      (raw_dlen & 0xff)))) {
 				bdev->stp_dlen = raw_dlen & 0x0fff;
 				bdev->stp_type = (raw_dlen >> 12) & 0x0f;
 
@@ -502,7 +542,7 @@ mtk_stp_split(struct btmtkuart_dev *bdev, const unsigned char *data, int count,
 				 * Full-set prefixes carry the peer's TX sequence
 				 * and the ACK for our outstanding frame.
 				 */
-				if (shdr->prefix != 0x80) {
+				if (bdev->stp_full_set || shdr->prefix != 0x80) {
 					bdev->stp_full_set = true;
 					bdev->stp_rxseq = (shdr->prefix >> 3) & 0x7;
 				}
@@ -575,9 +615,16 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 	int sz_left = count, sz_h4, adv;
 	int err;
 
-	bt_dev_info(hdev, "btmtkuart_recv: count=%zu", count);
-	print_hex_dump(KERN_INFO, "[btmtk_rx] ", DUMP_PREFIX_OFFSET, 16, 1,
-		       data, min_t(size_t, count, 512), true);
+	if (bdev->rx_trace) {
+		ktime_t now = ktime_get();
+
+		bt_dev_info(hdev, "RX at %lld us, count=%zu", ktime_to_us(now),
+			    count);
+		print_hex_dump(KERN_INFO, "[btmtk_rx] ", DUMP_PREFIX_OFFSET, 16,
+			       1, data, min_t(size_t, count, 512), true);
+	} else {
+		bt_dev_dbg(hdev, "btmtkuart_recv: count=%zu", count);
+	}
 
 	while (sz_left > 0) {
 		/*  The serial data received from MT7622 BT controller is
@@ -606,21 +653,10 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 		if (bdev->stp_type == 4) {
 			/* WMT event on STP type 4 (CONNSYS builtin SoC) */
 			if (test_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state)) {
-				if (!bdev->evt_skb) {
-					struct hci_event_hdr hhdr = {
-						.evt = HCI_EV_WMT,
-						.plen = bdev->stp_dlen + sz_h4,
-					};
-
-					bdev->evt_skb = bt_skb_alloc(sizeof(hhdr) + hhdr.plen + 16, GFP_ATOMIC);
-					if (bdev->evt_skb)
-						skb_put_data(bdev->evt_skb, &hhdr, sizeof(hhdr));
-				}
-
-				if (bdev->evt_skb)
-					skb_put_data(bdev->evt_skb, p_h4, sz_h4);
-
-				if (bdev->stp_dlen == 0) {
+				err = btmtkuart_recv_wmt(bdev, p_h4, sz_h4);
+				if (err) {
+					bt_dev_err(hdev, "WMT frame reassembly failed (%d)", err);
+				} else if (bdev->stp_dlen == 0) {
 					if (test_and_clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state)) {
 						smp_mb__after_atomic();
 						wake_up_bit(&bdev->tx_state, BTMTKUART_TX_WAIT_VND_EVT);
@@ -653,9 +689,13 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 			if (IS_ERR(bdev->rx_skb)) {
 				err = PTR_ERR(bdev->rx_skb);
 				bt_dev_err(bdev->hdev,
-					   "Frame reassembly failed (%d)", err);
+					   "Frame reassembly failed (%d), STP task=%u seq=%u len=%d remaining=%u",
+					   err, bdev->stp_type, bdev->stp_rxseq,
+					   sz_h4, bdev->stp_dlen);
+				print_hex_dump(KERN_INFO, "[btmtk_bad_h4] ",
+					       DUMP_PREFIX_OFFSET, 16, 1, p_h4,
+					       min_t(int, sz_h4, 64), true);
 				bdev->rx_skb = NULL;
-				return;
 			}
 		}
 
@@ -919,6 +959,8 @@ static int btmtkuart_serdev_write_raw(struct btmtkuart_dev *bdev,
 
 #define MTK_PATCH_HDR_LEN	28
 #define MTK_PATCH_CRC_LEN	2
+#define MTK_PATCH_INFO_OFF	24
+#define MTK_PATCH_ADDR_MASK	0xffffff00
 
 struct btmtk_wmt_reg_data {
 	u8 count;
@@ -960,6 +1002,26 @@ static int btmtkuart_reg_read(struct hci_dev *hdev, u32 addr, u32 *val)
 	return 0;
 }
 
+/*
+ * Vendor STP PSM keeps the chip awake for the duration of a WMT operation:
+ * wmt_lib_psm_disable() sends WMT_HOST_AWAKE_CMD before the command and
+ * wmt_lib_psm_enable() releases it afterwards. Replaying the handshake before
+ * every command is what the vendor stack does, and it is also what makes the
+ * patch dispatch each WMT op instead of only acknowledging the STP frame.
+ */
+static int btmtkuart_wmt_host_awake(struct hci_dev *hdev)
+{
+	struct btmtk_hci_wmt_params p = {
+		.op = BTMTK_WMT_WAKEUP,
+		.flag = 0x02,
+		.dlen = 0,
+		.data = NULL,
+		.status = NULL,
+	};
+
+	return mtk_hci_wmt_sync(hdev, &p);
+}
+
 static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
@@ -967,6 +1029,7 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 	const struct firmware *fw;
 	const u8 *payload_ptr;
 	size_t payload_len, sent;
+	u32 patch_info, patch_addr;
 	u32 status = 0;
 	int err;
 
@@ -999,6 +1062,16 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 	payload_len = fw->size - MTK_PATCH_HDR_LEN - MTK_PATCH_CRC_LEN;
 
 	/*
+	 * The vendor wmt_launcher reads the 32-bit field at offset 24 and
+	 * passes it to WMT_IOCTL_SET_PATCH_INFO with the low byte cleared.
+	 * That low byte packs the download sequence/version; the remaining
+	 * bytes are the PDA target address (0x0001c000 on this firmware).
+	 * The MCU must be told the same address before the payload arrives.
+	 */
+	patch_info = get_unaligned_le32(fw->data + MTK_PATCH_INFO_OFF);
+	patch_addr = patch_info & MTK_PATCH_ADDR_MASK;
+
+	/*
 	 * The ALPS header carries the build time, hardware version, software
 	 * version and patch version. The vendor logs the same fields, and they
 	 * are the only way to tell whether the shipped patch actually matches
@@ -1010,7 +1083,9 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 		    fw->data + 16,
 		    get_unaligned_be16(fw->data + 20),
 		    get_unaligned_be16(fw->data + 22),
-		    get_unaligned_le32(fw->data + 24));
+		    patch_info >> 16);
+	bt_dev_info(hdev, "patch PDA target address 0x%08x (header 0x%08x)",
+		    patch_addr, patch_info);
 	bt_dev_info(hdev, "Downloading patch '%s': %zu bytes payload (fw total %zu)",
 		    bdev->data->fwname, payload_len, fw->size);
 
@@ -1036,11 +1111,12 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 	 */
 	{
 		u8 patch_addr_cmd[16] = {
-			0x00, 0x00, 0x00, 0x00, /* DLM target address = 0 */
+			0x00, 0x00, 0x00, 0x00, /* PDA target address */
 			0x00, 0x00, 0x00, 0x00, /* Payload size LE32 */
 			0x00, 0x00, 0x00, 0x00, /* Scramble key = none */
 			0x2f, 0x02, 0x02, 0x00,
 		};
+		put_unaligned_le32(patch_addr, &patch_addr_cmd[0]);
 		put_unaligned_le32(payload_len, &patch_addr_cmd[4]);
 
 		wmt_params.op = BTMTK_WMT_PATCH_DWNLD;
@@ -1137,40 +1213,6 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 	msleep(20);
 	bt_dev_info(hdev, "Patch activated; MCU restarted from DLM");
 
-	/* Step 5: announce the SoC chip id (vendor set_chipid_script) */
-	{
-		__le32 chipid = cpu_to_le32(0x00006853);
-
-		wmt_params.op = BTMTK_WMT_TEST;
-		wmt_params.flag = 0x11;
-		wmt_params.dlen = sizeof(chipid);
-		wmt_params.data = &chipid;
-		wmt_params.status = &status;
-
-		err = mtk_hci_wmt_sync(hdev, &wmt_params);
-		if (err < 0 || status != 0) {
-			bt_dev_err(hdev, "Set ChipID failed (err=%d, status=%u)",
-				   err, status);
-			return err < 0 ? err : -EIO;
-		}
-	}
-
-	/*
-	 * Step 6: query the A-die companion chip. The vendor aborts here, but the
-	 * answer only feeds Wi-Fi coexistence configuration, so a chip that
-	 * declines the query must not block Bluetooth bring-up.
-	 */
-	wmt_params.op = BTMTK_WMT_TEST;
-	wmt_params.flag = 0x12;
-	wmt_params.dlen = 0;
-	wmt_params.data = NULL;
-	wmt_params.status = &status;
-
-	err = mtk_hci_wmt_sync(hdev, &wmt_params);
-	if (err < 0 || status != 0)
-		bt_dev_warn(hdev, "A-die query returned status %u (err=%d); continuing",
-			    status, err);
-
 	/*
 	 * Step 7: negotiate STP options with the freshly restarted MCU. The
 	 * vendor does this right after the patch reset in PDA mode
@@ -1224,10 +1266,12 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 		 */
 		bdev->stp_full_set = true;
 		bdev->stp_txseq = 0;
-		bdev->stp_txack = 0;
+		bdev->stp_txack = 7;
 
 		bt_dev_info(hdev, "STP option word programmed; switched to full-set framing");
 	}
+
+	msleep(10);
 
 	{
 		/* Confirm the MCU now advertises the programmed options. */
@@ -1244,6 +1288,34 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 			bt_dev_info(hdev, "STP option re-query returned 0x%08x", status);
 	}
 
+	{
+		__le32 chipid = cpu_to_le32(0x00006853);
+
+		wmt_params.op = BTMTK_WMT_TEST;
+		wmt_params.flag = 0x11;
+		wmt_params.dlen = sizeof(chipid);
+		wmt_params.data = &chipid;
+		wmt_params.status = &status;
+
+		err = mtk_hci_wmt_sync(hdev, &wmt_params);
+		if (err < 0 || status != 0) {
+			bt_dev_err(hdev, "Set ChipID failed (err=%d, status=%u)",
+				   err, status);
+			return err < 0 ? err : -EIO;
+		}
+	}
+
+	wmt_params.op = BTMTK_WMT_TEST;
+	wmt_params.flag = 0x12;
+	wmt_params.dlen = 0;
+	wmt_params.data = NULL;
+	wmt_params.status = &status;
+
+	err = mtk_hci_wmt_sync(hdev, &wmt_params);
+	if (err < 0 || status != 0)
+		bt_dev_warn(hdev, "A-die query returned status %u (err=%d); continuing",
+			    status, err);
+
 	/*
 	 * Step 8: start RF calibration. The vendor's mtk_wcn_soc_sw_init()
 	 * always runs wmt_stp_init_epa(), the BT/Wi-Fi TSSI configuration and
@@ -1259,18 +1331,95 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 		 * BT TSSI from Wi-Fi, then WMT_CORE_START_RF_CALIBRATION. The EPA
 		 * step is conditional on coex_wmt_ant_mode_ex, which the device
 		 * WMT_SOC.cfg leaves at 0, so the vendor skips it here. The TSSI
-		 * payload is {from_wifi=3, target=0x0ec0} from WMT_SOC.cfg; the
-		 * firmware aborts calibration with an assertion without it.
+		 * payload is {from_wifi=3, target=0x0ec0} from WMT_SOC.cfg.
 		 */
 		u8 tssi[3] = { 0x03, 0xc0, 0x0e };
+
+		/*
+		 * Vendor consys_hw_vcn18_ctrl() programs the MT6359P RC-mode
+		 * SRCLKEN votes before it enables the rails; without them the
+		 * supplies drop when the MCU switches SRCLKEN during the
+		 * calibration and the patch faults.
+		 */
+		err = mtk_consys_pmic_rc_setup();
+		if (err < 0)
+			bt_dev_warn(hdev, "PMIC RC-mode setup failed (%d)", err);
+
+		/*
+		 * XO_WCN is the MT6631 reference clock. Stock leaves it gated by
+		 * the modem, which mainline never starts; enable it by hand or
+		 * RF calibration runs without a clock.
+		 */
+		err = mtk_consys_xo_wcn_ctrl(true);
+		if (err < 0)
+			bt_dev_warn(hdev, "XO_WCN enable failed (%d)", err);
+
+		/*
+		 * Diagnostic probe: WMT_CORE_DUMP_LEVEL_04_CMD (op 0x0f) is a
+		 * patch-only handler. If this answers while op 0x14 does not,
+		 * the patch is running and only calibration is wedged; if it
+		 * also stays silent, the WMT dispatch table itself is broken.
+		 */
+		{
+			u8 dump_level[6] = { 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 };
+
+			btmtkuart_wmt_host_awake(hdev);
+
+			wmt_params.op = 0x0f;
+			wmt_params.flag = 0x04;
+			wmt_params.dlen = sizeof(dump_level);
+			wmt_params.data = dump_level;
+			wmt_params.status = &status;
+
+			err = mtk_hci_wmt_sync(hdev, &wmt_params);
+			bt_dev_info(hdev, "probe op 0x0f: err=%d status=%u", err, status);
+		}
 
 		/* Vendor mtk_wcn_soc_calibration(): BT/Wi-Fi PALDO on first. */
 		err = mtk_consys_bt_paldo_ctrl(true);
 		if (err < 0)
 			bt_dev_warn(hdev, "BT PALDO on failed (%d)", err);
 
+		/*
+		 * Vendor consys_hw_wifi_vcn33_ctrl() returns immediately for
+		 * any A-die other than MT6635, so there is nothing to do for
+		 * the MT6631 on this board. The VCN33_2 efuse rail is handled
+		 * by the RC-mode votes above.
+		 */
+
+		/*
+		 * The vendor STP PSM layer disables chip power save with
+		 * WMT_HOST_AWAKE_CMD { 01 03 01 00 02 } before it runs any WMT
+		 * operation during sw_init. Without that handshake the MCU only
+		 * acknowledges the STP frame and never dispatches the WMT op.
+		 */
+		wmt_params.op = BTMTK_WMT_WAKEUP;
+		wmt_params.flag = 0x02;
+		wmt_params.dlen = 0;
+		wmt_params.data = NULL;
+		wmt_params.status = &status;
+
+		err = mtk_hci_wmt_sync(hdev, &wmt_params);
+		bt_dev_info(hdev, "bootstrap HOST_AWAKE: err=%d status=%u", err, status);
+
+		{
+			u8 lte_project = 0x01;
+
+			wmt_params.op = 0x10;
+			wmt_params.flag = 0x15;
+			wmt_params.dlen = sizeof(lte_project);
+			wmt_params.data = &lte_project;
+			wmt_params.status = &status;
+			err = mtk_hci_wmt_sync(hdev, &wmt_params);
+			if (err < 0 || status)
+				bt_dev_warn(hdev, "LTE project setup: err=%d status=%u",
+					    err, status);
+		}
+
+		btmtkuart_wmt_host_awake(hdev);
+
 		wmt_params.op = BTMTK_WMT_TEST;
-		wmt_params.flag = 0x0d;
+		wmt_params.flag = 0x10;
 		wmt_params.dlen = sizeof(tssi);
 		wmt_params.data = tssi;
 		wmt_params.status = &status;
@@ -1278,42 +1427,48 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 		err = mtk_hci_wmt_sync(hdev, &wmt_params);
 		if (err < 0)
 			bt_dev_warn(hdev, "BT TSSI configuration failed (%d)", err);
-
+		else
+			bt_dev_info(hdev, "BT TSSI from WiFi: status=%u", status);
 		/*
 		 * WMT_CORE_START_RF_CALIBRATION_CMD is { 01 14 01 00 01 }:
 		 * the start request lives in the WMT flag byte and there is no
-		 * payload. The reply is { 02 14 02 00 00 01 }, so the last byte
-		 * (0x01) reports a completed calibration.
+		 * payload.
 		 */
+		btmtkuart_wmt_host_awake(hdev);
+
 		wmt_params.op = 0x14;
 		wmt_params.flag = 0x01;
 		wmt_params.dlen = 0;
 		wmt_params.data = NULL;
 		wmt_params.status = &status;
 
-		/*
-		 * The patch reports 0x01 as the calibration result byte. Retry
-		 * a few times: a first attempt can come back as 0x00 while the
-		 * antenna/PALDO path settles.
-		 */
-		for (int attempt = 0; attempt < 3; attempt++) {
-			err = mtk_hci_wmt_sync(hdev, &wmt_params);
-			if (err == 0 && status == 0x01)
-				break;
+		status = BTMTK_WMT_INVALID;
+		bdev->rx_trace = true;
+		err = mtk_hci_wmt_sync(hdev, &wmt_params);
+		bdev->rx_trace = false;
 
-			bt_dev_warn(hdev, "calibration attempt %d: err=%d result=%u",
-				    attempt + 1, err, status);
-			msleep(50);
+		if (err < 0 || status != 0x01) {
+			u32 pc_log[42];
+			int i, n;
+
+			bt_dev_err(hdev, "RF calibration failed: err=%d result=%u",
+				   err, status);
+			n = mtk_consys_mcu_pc_log(pc_log, ARRAY_SIZE(pc_log));
+			if (n > 0) {
+				for (i = 0; i < n; i++)
+					bt_dev_info(hdev, "MCU pc_log[%02d] = 0x%08x",
+						    i, pc_log[i]);
+			} else {
+				bt_dev_warn(hdev, "MCU pc_log unavailable (%d)", n);
+			}
+			mtk_consys_bt_paldo_ctrl(false);
+			return err < 0 ? err : -EIO;
 		}
+		bt_dev_info(hdev, "RF calibration completed");
 
-		if (err < 0)
-			bt_dev_warn(hdev, "RF calibration failed (%d)", err);
-		else if (status != 0x01)
-			bt_dev_warn(hdev, "RF calibration returned result 0x%02x", status);
-		else
-			bt_dev_info(hdev, "RF calibration completed");
-
-		/* Vendor turns the BT PALDO back off after calibration. */
+		/* Vendor turns the BT PALDO back off after calibration, but
+		 * keeps the CONNSYS clock buffer running while the chip stays
+		 * powered (consys_clock_buffer_ctrl only closes on power-off). */
 		mtk_consys_bt_paldo_ctrl(false);
 	}
 
@@ -1492,6 +1647,30 @@ ignore_func_on:
 		kfree_skb(skb);
 	}
 
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		const struct firmware *mac_fw;
+		err = request_firmware_direct(&mac_fw, "mediatek/mt6853/BT_Addr", &bdev->serdev->dev);
+		if (!err) {
+			if (mac_fw->size >= 6) {
+				bdaddr_t bdaddr;
+				int i;
+				/* proinfo stores big-endian: aa:bb:cc:dd:ee:ff */
+				/* btmtk_set_bdaddr expects bdaddr_t where bdaddr.b is sent to 0xfc1a */
+				for (i = 0; i < 6; i++)
+					bdaddr.b[5 - i] = mac_fw->data[i];
+				err = btmtk_set_bdaddr(hdev, &bdaddr);
+				if (!err) {
+					bacpy(&hdev->bdaddr, &bdaddr);
+					bacpy(&hdev->setup_addr, &bdaddr);
+					bt_dev_info(hdev, "Applied hardware BD_ADDR %pMR", &bdaddr);
+				} else {
+					bt_dev_warn(hdev, "Failed to set hardware BD_ADDR (%d)", err);
+				}
+			}
+			release_firmware(mac_fw);
+		}
+	}
+
 	rettime = ktime_get();
 	delta = ktime_sub(rettime, calltime);
 	duration = (unsigned long long)ktime_to_ns(delta) >> 10;
@@ -1526,31 +1705,21 @@ static int btmtkuart_shutdown(struct hci_dev *hdev)
 static int btmtkuart_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
-	struct mtk_stp_hdr *shdr;
-	int err, dlen, type = 0;
+	int err;
 
 	/* Prepend skb with frame type */
 	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
 
 	/* Make sure that there is enough rooms for STP header and trailer */
-	if (unlikely(skb_headroom(skb) < sizeof(*shdr)) ||
+	if (unlikely(skb_headroom(skb) < sizeof(struct mtk_stp_hdr)) ||
 	    (skb_tailroom(skb) < MTK_STP_TLR_SIZE)) {
-		err = pskb_expand_head(skb, sizeof(*shdr), MTK_STP_TLR_SIZE,
+		err = pskb_expand_head(skb, sizeof(struct mtk_stp_hdr), MTK_STP_TLR_SIZE,
 				       GFP_ATOMIC);
 		if (err < 0)
 			return err;
 	}
 
-	/* Add the STP header */
-	dlen = skb->len;
-	shdr = skb_push(skb, sizeof(*shdr));
-	shdr->prefix = 0x80;
-	shdr->dlen = cpu_to_be16((dlen & 0x0fff) | (type << 12));
-
-	shdr->cs = 0;		/* Checksum is 0 for both standalone and builtin SoC */
-
-	/* Add the STP trailer */
-	skb_put_zero(skb, MTK_STP_TLR_SIZE);
+	btmtkuart_stp_wrap(bdev, skb, 0);
 
 	skb_queue_tail(&bdev->txq, skb);
 

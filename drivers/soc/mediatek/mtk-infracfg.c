@@ -5,6 +5,7 @@
 
 #include <linux/export.h>
 #include <linux/jiffies.h>
+#include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/mfd/syscon.h>
 #include <linux/soc/mediatek/infracfg.h>
@@ -74,9 +75,32 @@ int mtk_infracfg_clear_bus_protection(struct regmap *infracfg, u32 mask,
 	return ret;
 }
 
+static int mt6853_infra_bcrm_probe(struct platform_device *pdev)
+{
+	dev_info(&pdev->dev, "MediaTek MT6853 Infra BCRM registered\n");
+	return 0;
+}
+
+static const struct of_device_id mt6853_infra_bcrm_match[] = {
+	{ .compatible = "mediatek,mt6853-infra-bcrm" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, mt6853_infra_bcrm_match);
+
+static struct platform_driver mt6853_infra_bcrm_driver = {
+	.probe = mt6853_infra_bcrm_probe,
+	.driver = {
+		.name = "mt6853-infra-bcrm",
+		.of_match_table = mt6853_infra_bcrm_match,
+		.suppress_bind_attrs = true,
+	},
+};
+
 static int __init mtk_infracfg_init(void)
 {
 	struct regmap *infracfg;
+
+	platform_driver_register(&mt6853_infra_bcrm_driver);
 
 	/*
 	 * MT8192 has an experimental path to route GPU traffic to the DSU's

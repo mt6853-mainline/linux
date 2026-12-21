@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MTK_CAMSV
+	tristate "Mediatek MT6853 CAMSV capture driver"
+	depends on VIDEO_DEV && OF && ARCH_MEDIATEK
+	select MEDIA_CONTROLLER
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_ASYNC
+	help
+	  This is the V4L2 capture driver for the Mediatek MT6853 CAMSV
+	  (camera sub video) blocks.  It captures RAW Bayer frames from the
+	  sensor through the SENINF/CSI-2 receiver.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mtk-camsv.

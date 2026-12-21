@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MTK_ISP5
+	tristate "Mediatek MT6853 ISP5.0 capture driver"
+	depends on VIDEO_DEV && OF && ARCH_MEDIATEK
+	select MEDIA_CONTROLLER
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_ASYNC
+	help
+	  This is the V4L2 capture driver for the Mediatek MT6853 ISP5.0
+	  camera ISP core (the CAM_A/CAM_B blocks at 0x1a030000 and
+	  0x1a050000).  It captures RAW frames from the ISP's IMGO DMA
+	  port after the internal pipeline has been configured.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mtk-isp5.

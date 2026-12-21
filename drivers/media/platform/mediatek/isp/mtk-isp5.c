@@ -1,0 +1,3908 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+/*
+ * MediaTek MT6853 ISP5.0 camera ISP core driver.
+ *
+ * The ISP5.0 CAM_A/CAM_B blocks (0x1a030000 / 0x1a050000) have two register
+ * views: the outer control view at the block base and the inner ("active")
+ * view 0x8000 bytes later.  Configuration written to the outer view only
+ * reaches the hardware after a double-buffer commit; the inner view is what
+ * the pipeline actually runs from.
+ *
+ * Capture path (M4-12b, front IMX355 -> SENINF3/CSI2 -> CAM mux 0 ->
+ * ISP CAM_A -> IMGO DMA):
+ *  - The register programming is still replay based: the front pipeline
+ *    state verified with the out-of-tree diagnostic module lives in
+ *    mtk-isp5-front-tables.h.  Direct register mode is used (no CQ ring,
+ *    double buffer off); IMGO is the only DMA port armed.
+ *  - Output format: packed RAW10 (V4L2_PIX_FMT_SRGGB10P, 4 pixels in 5
+ *    bytes), stride 4080 for the 3264x1840 front mode.  This is the
+ *    native IMGO packed layout; libcamera's Packing::CSI2 consumes it
+ *    directly.
+ *  - The front CTL_EN bit 6 must stay clear: with it set the TG raises
+ *    TG_ERR and no frame is produced (measured with the diagnostic).
+ *  - Teardown order matters: stop sensor -> stop TG -> disarm DMA -> drain
+ *    LARB16 -> gate clocks -> power domain off.  Cutting the ISP power
+ *    while the TG/DMA are running once hung the whole SoC.
+ */
+
+#include <linux/clk.h>
+#include <linux/completion.h>
+#include <linux/delay.h>
+#include <linux/device.h>
+#include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/kernel.h>
+#include <linux/ktime.h>
+#include <linux/mfd/syscon.h>
+#include <linux/module.h>
+#include <linux/moduleparam.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_graph.h>
+#include <linux/of_reserved_mem.h>
+#include <linux/platform_device.h>
+#include <linux/pm_domain.h>
+#include <linux/pm_runtime.h>
+#include <linux/regmap.h>
+#include <linux/slab.h>
+#include <linux/spinlock.h>
+#include <linux/string.h>
+
+#include <media/media-device.h>
+#include <media/media-entity.h>
+#include <media/v4l2-async.h>
+#include <media/v4l2-ctrls.h>
+#include <media/v4l2-device.h>
+#include <media/v4l2-fh.h>
+#include <media/v4l2-ioctl.h>
+#include <media/v4l2-mc.h>
+#include <media/v4l2-mediabus.h>
+#include <media/videobuf2-dma-contig.h>
+#include <media/videobuf2-v4l2.h>
+
+#include "mtk-isp5-front-tables.h"
+#include "mtk-isp5-rear-tables.h"
+
+#define MTK_ISP5_DRV_NAME	"mtk-isp5"
+
+/* Address range of one ISP5.0 core instance (outer + inner view). */
+#define MTK_ISP5_CORE_SIZE	0x10000
+#define MTK_ISP5_INNER_OFFSET	0x8000
+
+/* Event bit used when no DMA-done bit is available to sync an update. */
+#define MTK_ISP5_FRAME_WAIT_VS	BIT(31)
+
+/* ISP5.0 core registers (offsets from the base of either view). */
+#define ISP5_CTL_EN			0x00004
+#define ISP5_CTL_EN2			0x00008
+#define ISP5_CTL_EN3			0x0000c
+#define ISP5_CTL_DMA_EN			0x00014
+#define ISP5_CTL_DMA2_EN		0x00018
+/* CTL_DMA_EN bits: one per output DMA port. */
+#define ISP5_DMA_IMGO_EN		BIT(0)
+#define ISP5_DMA_RRZO_EN		BIT(2)
+#define ISP5_DMA_YUVO_EN		BIT(4)
+#define ISP5_DMA_AAO_EN			BIT(8)
+#define ISP5_DMA_AFO_EN			BIT(10)
+#define ISP5_DMA_CRZO_EN		BIT(19)
+#define ISP5_CTL_CRZO_EN		BIT(19)
+#define ISP5_CTL_MISC			0x00054
+#define ISP5_CTL_SW_CTL			0x0007c
+#define ISP5_CTL_FMT_SEL		0x00048
+#define ISP5_CTL_RAW_INT_EN		0x00100
+#define ISP5_CTL_RAW_INT_STATUS		0x00104
+#define ISP5_CTL_RAW_INT2_EN		0x00110
+#define ISP5_CTL_RAW_INT2_STATUS	0x00114
+/* Six raw interrupt status banks, 0x10 apart (INT..INT6). */
+#define ISP5_INT_BANKS			6
+#define ISP5_INT_BANK(i)		(ISP5_CTL_RAW_INT_STATUS + (i) * 0x10)
+
+#define ISP5_CQ_EN			0x00200
+#define ISP5_CQ_THR_CTL(n)		(0x00210 + (n) * 0xc)
+#define ISP5_CQ_THR_COUNT		25
+
+#define ISP5_TG_SEN_MODE		0x01f00
+#define ISP5_TG_VF_CON			0x01f04
+#define ISP5_TG_GRAB_PXL		0x01f08
+#define ISP5_TG_GRAB_LIN		0x01f0c
+#define ISP5_TG_PATH_CFG		0x01f10
+#define ISP5_TG_FRMSIZE_ST		0x01f38
+#define ISP5_TG_INTER_ST		0x01f3c
+
+#define ISP5_DMA_FH_EN0			0x04014
+#define ISP5_DMA_FH_EN1			0x040bc
+#define ISP5_DMA_FH_IMGO_EN		BIT(18)
+#define ISP5_DMA_FH_CRZO_EN		BIT(25)
+#define ISP5_DMA_FH_AFO_EN		BIT(11)
+#define ISP5_IMGO_BASE_ADDR		0x04820
+#define ISP5_IMGO_OFST_ADDR		0x04824
+#define ISP5_IMGO_XSIZE			0x0482c
+#define ISP5_IMGO_YSIZE			0x04830
+#define ISP5_IMGO_STRIDE		0x04834
+
+/* RRZO (resize output) port, same register layout as IMGO.  Its geometry
+ * comes from the replayed sensor tables (front 2128x1200 stride 4000,
+ * rear 1600x1200 stride 3008, both FG_BAYER10); only the base address is
+ * rewritten. */
+#define ISP5_RRZO_BASE_ADDR		0x04900
+#define ISP5_RRZO_OFST_ADDR		0x04904
+
+/* YUVO (DIP / post-processing YUV output).  The front snapshot carries the
+ * vendor default "YUVO 640" config (CON=0x80000280), but no XSIZE/YSIZE/
+ * STRIDE, so the driver programs those from the port format. */
+#define ISP5_YUVO_BASE_ADDR		0x049e0
+#define ISP5_YUVO_OFST_ADDR		0x049e4
+#define ISP5_YUVO_XSIZE			0x049ec
+#define ISP5_YUVO_YSIZE			0x049f0
+#define ISP5_YUVO_STRIDE		0x049f4
+
+/* CRZO_R1 (DMAO_B "case 2"): P1 crop/resize YUV422 output.  The Android
+ * snapshots configure the whole DYUV/CRZ path and leave CRZO_R1 active
+ * (CTL_DMA_EN bit 19, 0x4b80 bit 0, FH enable bit 25).  Only the base
+ * address and line/frame geometry are rewritten by the driver. */
+#define ISP5_CRZO_BASE_ADDR		0x04b30
+#define ISP5_CRZO_OFST_ADDR		0x04b34
+#define ISP5_CRZO_XSIZE			0x04b3c
+#define ISP5_CRZO_YSIZE			0x04b40
+#define ISP5_CRZO_STRIDE		0x04b44
+#define ISP5_CRZO_HEADER_TAG9		0x04b80
+#define ISP5_CRZO_ERR_STAT		0x04084
+#define ISP5_IMGO_ERR_STAT		0x04068
+#define ISP5_RRZO_ERR_STAT		0x04070
+#define ISP5_AAO_ERR_STAT		0x04048
+
+/* DYUV gates for the CRZO_R1 path.  The front snapshot has CTL_EN bit25
+ * and CTL_EN3 bits 6/28 set, while the rear snapshot leaves all three
+ * clear.  The full mask is what vendor CAM_DYUV_PIPE::_config() ORs in
+ * when the direct-YUV pipe is active. */
+#define ISP5_CTL_DYUV_EN		BIT(25)
+#define ISP5_CTL_EN3_DYUV_BIT6		BIT(6)
+#define ISP5_CTL_EN3_DYUV_BIT28		BIT(28)
+#define ISP5_CTL_EN3_DYUV_ALL		0x79e101fe
+
+/* AAO: 3A statistics output (AE/AWB).  Unlike the image ports this block
+ * has its own layout: the "sec" base is at +0x54 (not +0x58) and the
+ * frame-header base must stay 0 without the FH feature.  The snapshot
+ * already carries the front AAO geometry (XSIZE=0xeff -> 3840 bytes =
+ * 120 blocks x 32 B, YSIZE=0x59 -> 90 rows), so keep_geometry is set. */
+#define ISP5_AAO_BASE_ADDR		0x044a0
+#define ISP5_AAO_XSIZE			0x044ac
+#define ISP5_AAO_YSIZE			0x044b0
+#define ISP5_AAO_FH_BASE_ADDR		0x044cc
+#define ISP5_AAO_SEC_BASE_ADDR		0x044f4
+
+/* AFO: autofocus statistics output.  The rear OV16A10 snapshot carries the
+ * vendor AF block configuration and geometry (49 active blocks per row, 64
+ * rows, 48 B per block, row pitch 0x1260 = 4704 B).  The DMA registers use
+ * the generic port layout except for the "sec" base at +0x54 (like AAO). */
+#define ISP5_AFO_BASE_ADDR		0x04510
+#define ISP5_AFO_XSIZE			0x0451c
+#define ISP5_AFO_YSIZE			0x04520
+#define ISP5_AFO_STRIDE			0x04524
+#define ISP5_AFO_FH_BASE_ADDR		0x0453c
+#define ISP5_AFO_SEC_BASE_ADDR		0x04564
+#define ISP5_AFO_ERR_STAT		0x0404c
+
+/* AAO has its own FBC block.  The front snapshot leaves it in queue mode
+ * (FBC_EN=1, FBC_MODE=1, FBC_CNT=4 from CTL2=0x00043438): exactly four
+ * AAO_DONE events then DMA stops, like the image ports used to before
+ * their FBC block was cleared.  Clear it at start too. */
+#define ISP5_FBC_AAO_CTL1		0x00e38
+
+/* Per-port secondary base registers: the frame-handler base at +0x2c and
+ * the "sec" base at +0x58.  Both hold Android physical addresses in the
+ * replayed snapshot and must follow the DMA base (see port_set_base()). */
+#define ISP5_PORT_FH_BASE(ofs)		((ofs) + 0x2c)
+#define ISP5_PORT_SEC_BASE(ofs)		((ofs) + 0x58)
+
+/* FBC (frame buffer control / enqueue) block, CAM_A. */
+#define ISP5_FBC_IMGO_CTL1		0x00e00
+#define ISP5_FBC_IMGO_CTL2		0x00e04
+#define ISP5_FBC_RRZO_CTL1		0x00e08
+#define ISP5_FBC_AFO_CTL1		0x00e30
+#define ISP5_FBC_YUVO_CTL1		0x00e68
+#define ISP5_FBC_CRZO_CTL1		0x00e80
+#define ISP5_FBC_CRZO_CTL2		0x00e84
+
+/*
+ * White balance (P1 WB module; the snapshot already has CTL_EN bit 7 set).
+ *   0x600 = (G << 16) | B   (call it GB, used by V4L2_CID_BLUE_BALANCE)
+ *   0x604 = (R << 16) | G   (used by V4L2_CID_RED_BALANCE)
+ * Gains are Q9: 0x200 = 1x.  The snapshot default for the front preview is
+ * R=0x47a, B=0x2ed.  Written to both the outer and the inner view, like
+ * vendor ISP_MGR_WB::apply_P1 (0xbb8bc).  AAO and IMGO are sampled before
+ * WB (pre-WB); RRZO is post-WB, so RRZO is the output used to verify WB.
+ */
+#define ISP5_WB_GAIN_GB			0x00600
+#define ISP5_WB_GAIN_RG			0x00604
+#define ISP5_WB_GAIN_1X			0x200
+#define ISP5_WB_R_DEFAULT		0x47a	/* front (IMX355) snapshot */
+#define ISP5_WB_B_DEFAULT		0x2ed
+#define ISP5_WB_R_REAR_DEFAULT		0x433	/* rear (OV16A10) snapshot */
+#define ISP5_WB_B_REAR_DEFAULT		0x376
+
+/* CTL_MISC: double-buffer (shadow bank) enable. */
+#define ISP5_CTL_MISC_DB_EN		BIT(4)
+/* CTL_EN2 bit 17 gates the AF statistics module (vendor TuningMgr AF). */
+#define ISP5_CTL_EN2_AF_STAT		BIT(17)
+/* CTL_EN bit 6 must be clear on the front path or the TG raises TG_ERR. */
+#define ISP5_CTL_EN_FRONT_BAD		BIT(6)
+/* TG_VF_CON / TG_SEN_MODE enable bits. */
+#define ISP5_TG_VF_EN			BIT(0)
+#define ISP5_TG_CMOS_EN			BIT(0)
+/* TG_PATH_CFG: block the TG double-buffer load. */
+#define ISP5_TG_PATH_DB_LOAD_DIS	BIT(8)
+
+/* Raw interrupt status bits (observed on mt6853 hardware). */
+#define ISP5_INT_VS			BIT(0)
+#define ISP5_INT_TG_INT1		BIT(1)
+#define ISP5_INT_TG_ERR			BIT(4)
+#define ISP5_INT_TG_GBERR		BIT(5)
+#define ISP5_INT_SOF			BIT(6)
+#define ISP5_INT_DMA_ERR		BIT(23)
+#define ISP5_INT2_IMGO_DONE		BIT(0)
+#define ISP5_INT2_RRZO_DONE		BIT(2)
+#define ISP5_INT2_YUVO_DONE		BIT(4)
+#define ISP5_INT2_AAO_DONE		BIT(8)
+#define ISP5_INT2_AFO_DONE		BIT(10)
+#define ISP5_INT2_CRZO_DONE		BIT(19)
+#define ISP5_INT_ERR_MASK		(ISP5_INT_TG_ERR | ISP5_INT_TG_GBERR | \
+					 ISP5_INT_DMA_ERR)
+
+/* CAMSYS_MAIN (0x1a000000) DMA halt control registers (vendor
+ * ISP_ConfigDMAControl). */
+#define ISP5_CAMSYS_HALT_0		0x350
+#define ISP5_CAMSYS_HALT_1		0x354
+#define ISP5_CAMSYS_HALT_2		0x358
+#define ISP5_CAMSYS_HALT_3		0x35c
+#define ISP5_CAMSYS_HALT_4		0x360
+#define ISP5_CAMSYS_HALT_5		0x364
+#define ISP5_CAMSYS_HALT_6		0x368
+#define ISP5_CAMSYS_HALT_7		0x36c
+#define ISP5_CAMSYS_HALT_8		0x3bc
+#define ISP5_CAMSYS_HALT_VAL		0x00000001
+#define ISP5_CAMSYS_HALT_VAL_W		0x00008001
+
+/* SMI / LARB registers. */
+#define LARB_SLP_CON			0x000c
+#define LARB_CMD_THRT_CON		0x0024
+#define LARB_SW_FLAG			0x0040
+#define LARB_OSTDL_PORT			0x0200
+#define LARB_NONSEC_CON			0x0380
+#define LARB_BUSY			0x00c4
+
+/* SENINF sub-common block (SENINF base + 0x8000). */
+#define ISP5_SMI_SUBCOM			0x8000
+
+#define MTK_ISP5_DEF_WIDTH		3264
+#define MTK_ISP5_DEF_HEIGHT		1840
+#define MTK_ISP5_REAR_SENSOR_WIDTH	4608
+#define MTK_ISP5_REAR_SENSOR_HEIGHT	2992
+
+/*
+ * Private fourccs for the ISP5 FG_BAYER10 RRZO output.  The hardware packs
+ * 15 bits per pixel in a contiguous LSB-first bit stream: each two output
+ * pixels consume three consecutive 10-bit samples, so eight pixels are
+ * exactly 15 bytes.  A 1600-pixel line is 3000 active bytes and the
+ * hardware pads the row to a 3008-byte stride.  This 3-sample-per-2-pixel
+ * layout cannot be described by a standard V4L2 fourcc, so the established
+ * pBMT/pRMT fourcc bytes are kept as the ABI key and decoded by libcamera.
+ */
+#define V4L2_PIX_FMT_SBGGR10_FGBAYER10	v4l2_fourcc('p', 'B', 'M', 'T')
+#define V4L2_PIX_FMT_SRGGB10_FGBAYER10	v4l2_fourcc('p', 'R', 'M', 'T')
+
+/* RRZO V4L2 geometries verified from the programmed DMA registers.  FG_BAYER10
+ * uses 15 bytes per 8 pixels: 2128 pixels = 3990 active bytes (4000 stride),
+ * 1600 pixels = 3000 active bytes (3008 stride). */
+#define MTK_ISP5_RRZO_FRONT_WIDTH	2128
+#define MTK_ISP5_RRZO_FRONT_HEIGHT	1200
+#define MTK_ISP5_RRZO_FRONT_STRIDE	4000
+#define MTK_ISP5_RRZO_REAR_WIDTH		1600
+#define MTK_ISP5_RRZO_REAR_HEIGHT	1200
+#define MTK_ISP5_RRZO_REAR_STRIDE	3008
+/* YUVO: vendor default "YUVO 640" (640x480, YUV422 = 2 bytes/px). */
+#define MTK_ISP5_YUVO_WIDTH		640
+#define MTK_ISP5_YUVO_HEIGHT		480
+#define MTK_ISP5_YUVO_STRIDE		1280
+/* CRZO_R1: front and rear 640x160 YUYV, both with 1280 B stride.
+ * The CRZO DMA also emits a 64-byte hardware frame header through its
+ * separate FH base register (CRZO_FH_BASE_ADDR at 0x4b5c). */
+#define MTK_ISP5_CRZO_FRONT_WIDTH	640
+#define MTK_ISP5_CRZO_REAR_WIDTH	640
+#define MTK_ISP5_CRZO_HEIGHT		160
+#define MTK_ISP5_CRZO_STRIDE		1280
+#define MTK_ISP5_CRZO_HEADER_SIZE	64
+/* AAO statistics: 120 x 90 blocks, 32 bytes per block record
+ * (bytesperline 3840 -> sizeimage 345600, matches (XS+1)*(YS+1) bytes). */
+#define MTK_ISP5_AAO_WIDTH		120
+#define MTK_ISP5_AAO_HEIGHT		90
+#define MTK_ISP5_AAO_STRIDE		3840
+#define MTK_ISP5_AAO_FMT		v4l2_fourcc('A', 'A', 'O', '1')
+
+/* AFO statistics: 49 valid blocks per row (48 B each) in a 4704 B row
+ * pitch.  AF_BLK_1 reports 49x65 windows and the ISP check sets
+ * AFO_YSIZE = ywin - 1 = 0x40, so the DMA writes 65 rows
+ * (0x4520 is N-1, like the image ports).  The second half of every row
+ * is padding. */
+#define MTK_ISP5_AFO_WIDTH		49
+#define MTK_ISP5_AFO_HEIGHT		65
+#define MTK_ISP5_AFO_STRIDE		4704
+#define MTK_ISP5_AFO_FMT		v4l2_fourcc('A', 'F', 'O', '1')
+
+struct mtk_isp5_buffer {
+	struct vb2_v4l2_buffer vbuf;
+	struct list_head list;
+};
+
+struct mtk_isp5;
+
+/*
+ * The ISP feeds two capture nodes from one pipeline (sensor -> SENINF -> TG):
+ * IMGO is the full 3264x1840 raw frame, RRZO the resized FG_BAYER10 frame
+ * (front 2128x1200, rear 1600x1200) produced by the ISP resize block.  Each
+ * node owns a vb2 queue and one DMA port; the hardware is started when the
+ * first node starts streaming and stopped when
+ * the last one stops.  A port with no queued buffer writes into its drop
+ * buffer.
+ */
+enum mtk_isp5_port_id {
+	MTK_ISP5_PORT_IMGO = 0,
+	MTK_ISP5_PORT_RRZO,
+	MTK_ISP5_PORT_YUVO,
+	MTK_ISP5_PORT_AAO,
+	MTK_ISP5_PORT_AFO,
+	MTK_ISP5_PORT_CRZO,
+	MTK_ISP5_PORT_COUNT
+};
+
+struct mtk_isp5_port {
+	struct mtk_isp5 *isp;
+	unsigned int id;
+	const char *name;
+	u32 base_reg;		/* DMA base address register */
+	u32 fbc_reg;		/* FBC CTL1 register, cleared at start (0 = none) */
+	u32 sec_reg;		/* secondary base register (default +0x58) */
+	u32 fh_reg;		/* frame-header base register (default +0x2c) */
+	bool fh_zero;		/* keep the FH base 0 (statistics ports) */
+	u32 dma_en_bit;		/* CTL_DMA_EN bit (== RAW_INT2 done bit) */
+	u32 done_bit;
+	bool keep_geometry;	/* leave snapshot XSIZE/YSIZE/STRIDE alone */
+	bool rear_only;		/* port is valid only for the rear profile */
+	bool sync_on_imgo_done;	/* deliver with IMGO_DONE (AFO has no done IRQ) */
+	unsigned int width;	/* default format */
+	unsigned int height;
+	unsigned int bytesperline;
+
+	struct video_device vdev;
+	struct media_pad pad;
+	struct vb2_queue queue;
+	struct v4l2_pix_format pix;
+
+	struct list_head buffers;
+	struct mtk_isp5_buffer *active;
+	struct mtk_isp5_buffer *armed_next;
+	void *drop_buf;
+	dma_addr_t drop_dma;
+	size_t drop_size;
+	void *fh_buf;
+	dma_addr_t fh_dma;
+	size_t fh_size;
+	unsigned int sequence;
+	bool streaming;		/* this node is streaming */
+	bool prearm_ready;	/* next-frame base may be pre-armed at SOF */
+	bool armed_valid;	/* hardware base already holds armed_next/drop */
+	bool skip_frame;	/* TG_GBERR seen: drop the partial frame */
+	bool registered;	/* video node exists (YUVO may be left out) */
+
+	/* diagnostics, reset at pipeline start and printed at stop */
+	u32 n_vs;		/* VS_INT (bit 0) interrupts */
+	u32 n_done;		/* *_DONE interrupts */
+	u32 n_delivered;	/* buffers handed back to vb2 */
+	u32 n_skip;		/* frames dropped because of TG_GBERR */
+	u32 n_starve;		/* *_DONE with no queued buffer available */
+	u32 n_prearm;		/* SOF pre-arm writes */
+};
+
+struct mtk_isp5 {
+	struct device *dev;
+	void __iomem *base;	/* outer control view */
+	void __iomem *inner;	/* inner active view (base + 0x8000) */
+	void __iomem *seninf;
+	void __iomem *phy;	/* CSI-2 RX PHY */
+	void __iomem *larb13;
+	void __iomem *larb16;
+	struct regmap *camsys;	/* CAMSYS_MAIN (DMA HALT control) */
+	int irq;
+	struct clk_bulk_data clks[8];
+
+	struct v4l2_device v4l2_dev;
+	struct media_device mdev;
+	struct mtk_isp5_port ports[MTK_ISP5_PORT_COUNT];
+
+	struct v4l2_async_notifier notifier;
+	struct v4l2_subdev *sensor;	/* sensor of the active profile */
+	struct v4l2_subdev *front_sensor;	/* IMX355 (seninf3) */
+	struct v4l2_subdev *rear_sensor;	/* OV16A10 (seninf5) */
+	bool rear_stream;		/* active profile is the rear OV16A10 */
+	struct dev_pm_domain_list *pds;	/* CAM, CAM_RAWx, ISP, ISP2 */
+
+	struct mutex lock;		/* protects queues/formats */
+	spinlock_t buflock;		/* protects the port buffer lists */
+	struct v4l2_ctrl_handler ctrl_handler;
+	struct v4l2_ctrl *wb_r;		/* V4L2_CID_RED_BALANCE, Q9 */
+	struct v4l2_ctrl *wb_b;		/* V4L2_CID_BLUE_BALANCE, Q9 */
+	int wb_profile;			/* profile of the WB controls, -1 = none */
+	bool streaming;		/* pipeline (TG + DMA) running */
+	struct mtk_isp5_port *attach_port;	/* dynamic attach pending IRQ */
+	u32 frame_wait_mask;		/* port done bits awaited for attach */
+	struct completion frame_done;
+	bool has_port;
+	int dbg_irqs;
+	u32 csi2_irq_start;
+	u32 csi2_pkt_start;
+	struct delayed_work mon;	/* streaming monitor (diagnostic) */
+};
+
+static struct mtk_isp5 *mtk_isp5_diag_isp;
+static int mtk_isp5_debug;
+module_param_named(debug, mtk_isp5_debug, int, 0644);
+MODULE_PARM_DESC(debug, "dump hardware state around stream start/stop");
+
+/* Streaming monitor (250 ms dmesg line with CSI-2/TG counters); off by default. */
+static bool mtk_isp5_mon_enable;
+module_param_named(mon, mtk_isp5_mon_enable, bool, 0644);
+MODULE_PARM_DESC(mon, "log CSI-2/TG monitor counters every 250 ms while streaming");
+
+/*
+ * IMGO output format.  The Android snapshot's CTL_FMT_SEL IMGO_FMT field
+ * (bits[8:4]) = 9 selects 10-bit packed "le10" bytes, which no mainline
+ * fourcc describes.  Field values measured on MT6853 with this driver:
+ *   9  = 10-bit packed le10 (snapshot)
+ *   13 = 10-bit values, unpacked 16-bit container (one LE u16 per pixel)
+ *   14 = 12-bit unpacked, 15 = 14-bit unpacked; 0 = no IMGO_DONE
+ * Default (unpacked=1): field 13 + V4L2_PIX_FMT_SRGGB10, a standard
+ * format libcamera understands (Packing::None).  unpacked=0 keeps the
+ * snapshot field 9 with V4L2_PIX_FMT_SRGGB10P/SBGGR10P as a legacy
+ * placeholder; that path is separate from the RRZO FG_BAYER10 packing.
+ */
+static int mtk_isp5_unpacked = 1;
+module_param_named(unpacked, mtk_isp5_unpacked, int, 0644);
+MODULE_PARM_DESC(unpacked, "IMGO unpacked 16-bit (SRGGB10) instead of snapshot packed format (SRGGB10P placeholder)");
+
+/*
+ * By default the sensors are linked to IMGO, preserving the existing
+ * unpacked/full-resolution capture path.  Set rrzo_primary=1 at module load
+ * to link them to RRZO instead and exercise the resize output (FG_BAYER10).
+ */
+static int mtk_isp5_rrzo_primary;
+module_param_named(rrzo_primary, mtk_isp5_rrzo_primary, int, 0444);
+MODULE_PARM_DESC(rrzo_primary, "Link sensors to RRZO instead of IMGO (requires module reload)");
+
+/*
+ * YUVO (the P1 "direct YUV" output) is not functional yet: the CAM_A
+ * snapshot was captured in raw-only mode, no YUV-domain module is
+ * configured and the hardware never raises YUVO_DONE no matter which
+ * CTL_EN/CTL_EN2/CTL_EN3 bits are forced (see camera plan M4-12f).  Keep
+ * the node off by default so libcamera/cam does not see a dead capture
+ * device; yuvo=1 registers it again for further experiments.
+ */
+static int mtk_isp5_yuvo;
+module_param_named(yuvo, mtk_isp5_yuvo, int, 0444);
+MODULE_PARM_DESC(yuvo, "register the YUVO capture node (work in progress, default off)");
+
+/* CRZO_R1 (P1 cropped/resized YUV422 output) capture node.  The vendor
+ * DYUV/CRZ state is already present in both snapshots; keep the node off by
+ * default so it only appears when explicitly testing the CRZO path. */
+static int mtk_isp5_crzo;
+module_param_named(crzo, mtk_isp5_crzo, int, 0644);
+MODULE_PARM_DESC(crzo, "register the CRZO_R1 (YUYV) capture node");
+
+/*
+ * CRZO_R1 bring-up diagnostics (bitmask so gates can be isolated without
+ * rebuilding):
+ *   1   force CTL_EN bit25 (DYUV master)
+ *   2   force CTL_EN3 bit6
+ *   4   force CTL_EN3 bit28
+ *   8   force the full vendor CAM_DYUV_PIPE::_config() masks
+ *   16  skip the CRZO +0x2c ("fh") base write
+ *   32  skip the CRZO +0x58 ("sec") base write
+ *   64  keep CRZO on its initial base (skip port_done rewrites)
+ *   128 use the vendor setBaseAddr order: sec, offset, main (no fh)
+ *   256 skip the CRZO main base write (sec/fh only)
+ *   512 gate CRZO DMA off around each base write
+ *   1024 legacy: clear CTL_MISC.DB_EN after start (direct updates are now
+ *        always enabled)
+ *   2048 pulse FBC_CRZO_CTL1 reset bit8 instead of plain clear
+ *   4096 keep CRZO frame-header DMA disabled and clear its FH base
+ *   8192 pulse CRZO tag9 enable around each base update
+ *   16384 legacy CRZO CTL_EN bit19 enable (known to break rear IMGO)
+ */
+#define CRZO_MODE_CTL_EN_DYUV		BIT(0)
+#define CRZO_MODE_CTL_EN3_BIT6		BIT(1)
+#define CRZO_MODE_CTL_EN3_BIT28		BIT(2)
+#define CRZO_MODE_DYUV_FULL		BIT(3)
+#define CRZO_MODE_SKIP_FH		BIT(4)
+#define CRZO_MODE_SKIP_SEC		BIT(5)
+#define CRZO_MODE_SKIP_BASE_UPD		BIT(6)
+#define CRZO_MODE_VENDOR_ORDER		BIT(7)
+#define CRZO_MODE_SKIP_MAIN		BIT(8)
+#define CRZO_MODE_DMA_TOGGLE		BIT(9)
+#define CRZO_MODE_DB_OFF		BIT(10)
+#define CRZO_MODE_FBC_RESET		BIT(11)
+#define CRZO_MODE_NO_FH		BIT(12)
+#define CRZO_MODE_TAG9_TOGGLE	BIT(13)
+#define CRZO_MODE_LEGACY_CTL_B19 BIT(14)
+static int mtk_isp5_crzo_mode;
+module_param_named(crzo_mode, mtk_isp5_crzo_mode, int, 0644);
+MODULE_PARM_DESC(crzo_mode, "CRZO_R1 diagnostic bitmask");
+
+static int mtk_isp5_crzo_rear_width = MTK_ISP5_CRZO_REAR_WIDTH;
+module_param_named(crzo_rear_width, mtk_isp5_crzo_rear_width, int, 0644);
+MODULE_PARM_DESC(crzo_rear_width, "override rear CRZO output width");
+
+static int mtk_isp5_crzo_rear_stride = MTK_ISP5_CRZO_STRIDE;
+module_param_named(crzo_rear_stride, mtk_isp5_crzo_rear_stride, int, 0644);
+MODULE_PARM_DESC(crzo_rear_stride, "override rear CRZO stride");
+
+static int mtk_isp5_crzo_fh_sep = 1;
+module_param_named(crzo_fh_sep, mtk_isp5_crzo_fh_sep, int, 0444);
+MODULE_PARM_DESC(crzo_fh_sep,
+		 "give CRZO_R1 a dedicated 64-byte frame-header buffer (default 1)");
+
+/*
+ * AAO (3A statistics: AE/AWB block statistics) capture node.  Enabled by
+ * default; the node only produces data while the pipeline streams (any
+ * other port or the AAO node itself starts it) and the front snapshot's
+ * CTL_EN bit 1 (AA/AF statistics gate) is kept set.
+ */
+static int mtk_isp5_aao = 1;
+module_param_named(aao, mtk_isp5_aao, int, 0644);
+MODULE_PARM_DESC(aao, "register the AAO (3A statistics) capture node");
+
+/* AFO (autofocus block statistics) capture node.  The AF block table in the
+ * rear snapshot is used only for the rear profile; the front profile leaves
+ * the AF module gated off. */
+static int mtk_isp5_afo = 1;
+module_param_named(afo, mtk_isp5_afo, int, 0644);
+MODULE_PARM_DESC(afo, "register the AFO (AF statistics) capture node");
+
+/* Diagnostic override for CTL_MISC (0x54); -1 keeps the replayed value. */
+static int mtk_isp5_misc_ovr = -1;
+module_param_named(misc_ovr, mtk_isp5_misc_ovr, int, 0644);
+MODULE_PARM_DESC(misc_ovr, "override CTL_MISC after replay (-1 = replayed value)");
+
+/* Diagnostic override list: "off:val,off:val,..." in hex, applied to the
+ * outer CAM_A view after replay and before the DMA setup / DB commit. */
+#define MTK_ISP5_OVR_LIST_LEN	32768
+static char mtk_isp5_ovr_list[MTK_ISP5_OVR_LIST_LEN];
+module_param_string(ovr_list, mtk_isp5_ovr_list, MTK_ISP5_OVR_LIST_LEN, 0444);
+MODULE_PARM_DESC(ovr_list,
+		 "comma-separated hex off:val overrides applied after replay");
+
+/* Diagnostic: also mirror DMA base updates into the inner view. */
+static int mtk_isp5_base_both;
+module_param_named(base_both, mtk_isp5_base_both, int, 0644);
+MODULE_PARM_DESC(base_both, "mirror DMA base writes into the inner view");
+
+/*
+ * Write the next DMA buffer base at the VS/SOF frame boundary, instead of
+ * waiting for this port's *_DONE interrupt.  RRZO_DONE can arrive only a few
+ * tens of microseconds before the next frame latches its base register; the
+ * old DONE-time rewrite then loses that race and the next frame lands in the
+ * previous buffer (the skipped buffer is later reported as unwritten).
+ * Pre-arming at SOF gives the hardware almost a full frame to observe the
+ * next base.  Set prearm=0 to keep the legacy DONE-time rewrite for A/B.
+ */
+static int mtk_isp5_prearm = 1;
+module_param_named(prearm, mtk_isp5_prearm, int, 0644);
+MODULE_PARM_DESC(prearm, "pre-arm next DMA buffer base at VS/SOF");
+
+#define MTK_ISP5_PREARM_EVENT	(ISP5_INT_VS | ISP5_INT_SOF)
+#define MTK_ISP5_FRAME_SYNC_TIMEOUT_MS	1000
+
+/*
+ * Keep the output/statistics DMA ports (including CRZO_R1) armed on their
+ * drop buffers for the whole pipeline lifetime.  Dynamic attach then only
+ * switches the base at a frame boundary; it never toggles CTL_DMA_EN while
+ * other ports are running.  Toggling DMA enable on a live pipeline was found
+ * to lose one frame slot (an unwritten IMGO/RRZO/AAO buffer) right after a
+ * CRZO attach committed inside the IMGO_DONE IRQ.
+ * arm_idle=0 retains the old enable/disable path for A/B diagnostics.
+ */
+static int mtk_isp5_arm_idle = 1;
+module_param_named(arm_idle, mtk_isp5_arm_idle, int, 0644);
+MODULE_PARM_DESC(arm_idle, "keep IMGO/RRZO/YUVO/AAO/CRZO DMA armed on drop buffers (default 1)");
+
+/*
+ * AFO bring-up diagnostics.  afo_mode is a bitmask so different base-address
+ * update orders can be tried without rebuilding the module:
+ *   1  toggle the shadow-bank commit after an AFO base update
+ *   2  clear CTL_MISC.DB_EN before an AFO base update
+ *   4  also write the inner register view on an AFO base update
+ *   8  skip the primary AFO base register (0x4510)
+ *   16 skip the secondary AFO base register (0x4564)
+ *   32 gate CTL_DMA_EN.AFO around the AFO base update
+ *   64 gate CTL_EN2.AF_STAT around the AFO base update
+ *   128 rotate the AFO buffer ring on RAW_INT bit 0 instead of IMGO_DONE
+ *   256 leave FBC_AFO_CTL1 at the replayed value instead of clearing it
+ *   512 skip the start-of-pipeline shadow commit
+ *   1024 rotate the AFO buffer ring on RAW_INT bit 1 instead of IMGO_DONE
+ *   2048 skip the shadow commit after the dynamic AFO attach (A/B test)
+ *   4096 skip the AFO DMA frame-header enable (A/B test)
+ */
+static int mtk_isp5_afo_mode;
+module_param_named(afo_mode, mtk_isp5_afo_mode, int, 0644);
+MODULE_PARM_DESC(afo_mode, "AFO base-update/commit diagnostic bitmask");
+
+static int mtk_isp5_afo_dbg;
+module_param_named(afo_dbg, mtk_isp5_afo_dbg, int, 0644);
+MODULE_PARM_DESC(afo_dbg, "log AFO base updates and completion state");
+
+/*
+ * Unlike IMGO/RRZO/AAO, the AFO DMA keeps writing the address that was
+ * programmed when the pipeline started: re-writing AFO_BASE_ADDR after a
+ * frame is ignored by the hardware (see camera plan 3.69).  With
+ * afo_relay=1 the AFO DMA stays pointed at the port's coherent drop buffer
+ * and the completed statistics are copied into the vb2 buffer handed to
+ * userspace, so the node behaves like a normal multi-buffer capture queue.
+ * afo_relay=0 keeps the plain hardware base-address path for the A/B test.
+ */
+static int mtk_isp5_afo_relay = 1;
+module_param_named(afo_relay, mtk_isp5_afo_relay, int, 0644);
+MODULE_PARM_DESC(afo_relay, "copy AFO stats from the fixed DMA buffer into vb2 buffers");
+
+#define AFO_MODE_DB_COMMIT	BIT(0)
+#define AFO_MODE_DB_OFF		BIT(1)
+#define AFO_MODE_INNER		BIT(2)
+#define AFO_MODE_SKIP_BASE	BIT(3)
+#define AFO_MODE_SKIP_SEC	BIT(4)
+#define AFO_MODE_DMA_TOGGLE	BIT(5)
+#define AFO_MODE_EN2_TOGGLE	BIT(6)
+#define AFO_MODE_ROTATE_VS0	BIT(7)
+#define AFO_MODE_KEEP_FBC	BIT(8)
+#define AFO_MODE_NO_START_DB	BIT(9)
+#define AFO_MODE_ROTATE_VS1	BIT(10)
+#define AFO_MODE_NO_DYN_DB	BIT(11)
+#define AFO_MODE_NO_FH		BIT(12)
+
+/* CTL_FMT_SEL IMGO_FMT field value for 10-bit unpacked output. */
+#define ISP5_IMGO_FMT_UNPACKED_10	13
+
+static inline struct mtk_isp5_port *mtk_isp5_qport(struct vb2_queue *q)
+{
+	return container_of(q, struct mtk_isp5_port, queue);
+}
+
+/* DMA address of the buffer a port is currently pointed at. */
+static inline dma_addr_t mtk_isp5_port_dma(struct mtk_isp5_port *port)
+{
+	if (port->active)
+		return vb2_dma_contig_plane_dma_addr(
+			&port->active->vbuf.vb2_buf, 0);
+	return port->drop_dma;
+}
+
+static void mtk_isp5_port_geometry(struct mtk_isp5_port *port);
+
+/* ---------------------------------------------------------------------- */
+/* Register programming                                                   */
+/* ---------------------------------------------------------------------- */
+
+/* IMGO fourcc of a sensor profile: RGGB for the front IMX355, BGGR for
+ * the rear OV16A10 (unpacked or snapshot packed, per the module parameter). */
+static u32 mtk_isp5_imgo_fourcc(bool rear)
+{
+	if (mtk_isp5_unpacked)
+		return rear ? V4L2_PIX_FMT_SBGGR10 : V4L2_PIX_FMT_SRGGB10;
+	return rear ? V4L2_PIX_FMT_SBGGR10P : V4L2_PIX_FMT_SRGGB10P;
+}
+
+static bool mtk_isp5_imgo_fourcc_supported(u32 fmt)
+{
+	return fmt == mtk_isp5_imgo_fourcc(false) ||
+	       fmt == mtk_isp5_imgo_fourcc(true);
+}
+
+static bool mtk_isp5_fourcc_is_rear(u32 fmt)
+{
+	return fmt == V4L2_PIX_FMT_SBGGR10 ||
+	       fmt == V4L2_PIX_FMT_SBGGR10P ||
+	       fmt == V4L2_PIX_FMT_SBGGR10_FGBAYER10;
+}
+
+static struct mtk_isp5_port *mtk_isp5_primary_port(struct mtk_isp5 *isp)
+{
+	if (mtk_isp5_rrzo_primary && isp->ports[MTK_ISP5_PORT_RRZO].registered)
+		return &isp->ports[MTK_ISP5_PORT_RRZO];
+	return &isp->ports[MTK_ISP5_PORT_IMGO];
+}
+
+static bool mtk_isp5_profile_is_rear(struct mtk_isp5 *isp,
+				     struct mtk_isp5_port *port)
+{
+	if (!port || (port->id != MTK_ISP5_PORT_IMGO &&
+		      port->id != MTK_ISP5_PORT_RRZO))
+		port = mtk_isp5_primary_port(isp);
+
+	return mtk_isp5_fourcc_is_rear(port->pix.pixelformat);
+}
+
+static bool mtk_isp5_active_is_rear(struct mtk_isp5 *isp,
+				    struct mtk_isp5_port *port)
+{
+	if (isp->streaming)
+		return isp->rear_stream;
+	return mtk_isp5_profile_is_rear(isp, port);
+}
+
+static bool mtk_isp5_rrzo_geometry(u32 fmt, unsigned int *width,
+				   unsigned int *height, unsigned int *stride)
+{
+	switch (fmt) {
+	case V4L2_PIX_FMT_SRGGB10_FGBAYER10:
+		*width = MTK_ISP5_RRZO_FRONT_WIDTH;
+		*height = MTK_ISP5_RRZO_FRONT_HEIGHT;
+		*stride = MTK_ISP5_RRZO_FRONT_STRIDE;
+		return true;
+	case V4L2_PIX_FMT_SBGGR10_FGBAYER10:
+		*width = MTK_ISP5_RRZO_REAR_WIDTH;
+		*height = MTK_ISP5_RRZO_REAR_HEIGHT;
+		*stride = MTK_ISP5_RRZO_REAR_STRIDE;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void mtk_isp5_crzo_geometry(bool rear, unsigned int *width,
+				   unsigned int *height, unsigned int *stride)
+{
+	*width = rear ? mtk_isp5_crzo_rear_width : MTK_ISP5_CRZO_FRONT_WIDTH;
+	*height = MTK_ISP5_CRZO_HEIGHT;
+	*stride = rear ? mtk_isp5_crzo_rear_stride : MTK_ISP5_CRZO_STRIDE;
+}
+
+static void mtk_isp5_crzo_update_pix(struct mtk_isp5_port *port, bool rear)
+{
+	unsigned int width, height, stride;
+
+	mtk_isp5_crzo_geometry(rear, &width, &height, &stride);
+	port->pix.width = width;
+	port->pix.height = height;
+	port->pix.bytesperline = stride;
+	/* With a dedicated FH buffer the pixel DMA starts at offset 0;
+	 * without one the hardware puts its 64-byte header at the front. */
+	port->pix.sizeimage = stride * height +
+		(port->fh_buf ? 0 : MTK_ISP5_CRZO_HEADER_SIZE);
+}
+
+static void mtk_isp5_crzo_apply_dyuv(struct mtk_isp5 *isp)
+{
+	u32 v;
+
+	if (mtk_isp5_crzo_mode & CRZO_MODE_CTL_EN_DYUV) {
+		v = readl(isp->base + ISP5_CTL_EN);
+		writel(v | ISP5_CTL_DYUV_EN, isp->base + ISP5_CTL_EN);
+	}
+	if (mtk_isp5_crzo_mode & CRZO_MODE_CTL_EN3_BIT6) {
+		v = readl(isp->base + ISP5_CTL_EN3);
+		writel(v | ISP5_CTL_EN3_DYUV_BIT6, isp->base + ISP5_CTL_EN3);
+	}
+	if (mtk_isp5_crzo_mode & CRZO_MODE_CTL_EN3_BIT28) {
+		v = readl(isp->base + ISP5_CTL_EN3);
+		writel(v | ISP5_CTL_EN3_DYUV_BIT28, isp->base + ISP5_CTL_EN3);
+	}
+	if (mtk_isp5_crzo_mode & CRZO_MODE_DYUV_FULL) {
+		v = readl(isp->base + ISP5_CTL_EN);
+		writel(v | BIT(24) | BIT(25), isp->base + ISP5_CTL_EN);
+		v = readl(isp->base + ISP5_CTL_EN3);
+		writel(v | ISP5_CTL_EN3_DYUV_ALL, isp->base + ISP5_CTL_EN3);
+		v = readl(isp->base + ISP5_CTL_EN2);
+		writel(v | BIT(19), isp->base + ISP5_CTL_EN2);
+	}
+}
+
+/* CRZO_R1 is enabled through CTL_DMA_EN bit19, CTL_RAW_INT2_EN bit19,
+ * tag9 and the FH register.  CTL_EN bit19 is not part of the vendor CRZO
+ * enable path; setting it while rear IMGO is streaming makes IMGO stop
+ * delivering frames with DMA_ERR.  Keep the legacy write behind a
+ * diagnostic bit for A/B comparison. */
+static void mtk_isp5_crzo_enable_ctl(struct mtk_isp5 *isp)
+{
+	u32 v = readl(isp->base + ISP5_CTL_EN);
+	u32 nv = v;
+
+	if (mtk_isp5_crzo_mode & CRZO_MODE_LEGACY_CTL_B19)
+		nv |= ISP5_CTL_CRZO_EN;
+	else
+		nv &= ~ISP5_CTL_CRZO_EN;
+	if (nv != v)
+		writel(nv, isp->base + ISP5_CTL_EN);
+}
+
+static void mtk_isp5_crzo_fbc_disable(struct mtk_isp5 *isp,
+				      const struct mtk_isp5_port *port)
+{
+	u32 v;
+
+	if (!port->fbc_reg)
+		return;
+	if (!(mtk_isp5_crzo_mode & CRZO_MODE_FBC_RESET)) {
+		writel(0, isp->base + port->fbc_reg);
+		return;
+	}
+
+	/* Vendor STT_FBC_Reset(): pulse FBC_RESET (bit 8), clear it, then
+	 * restore the CTL2 counter snapshot.  Finally clear CTL1 so queue
+	 * mode stays off for our direct-base capture path. */
+	v = readl(isp->base + port->fbc_reg);
+	writel(v | 0x100, isp->base + port->fbc_reg);
+	writel(v & ~0x100, isp->base + port->fbc_reg);
+	writel(0, isp->base + port->fbc_reg);
+	writel(readl(isp->base + port->fbc_reg + 4),
+	       isp->base + port->fbc_reg + 4);
+}
+
+
+static void mtk_isp5_write_table(void __iomem *base,
+				 const struct mtk_isp5_reg *t, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		writel(t[i].val, base + t[i].off);
+}
+
+static void mtk_isp5_apply_overrides(struct mtk_isp5 *isp)
+{
+	char *list, *p, *tok;
+	unsigned int n = 0;
+
+	if (!mtk_isp5_ovr_list[0])
+		return;
+
+	list = kstrdup(mtk_isp5_ovr_list, GFP_KERNEL);
+	if (!list) {
+		dev_warn(isp->dev, "ovr_list allocation failed\n");
+		return;
+	}
+
+	p = list;
+	while ((tok = strsep(&p, ",")) != NULL) {
+		unsigned int off, val;
+
+		if (sscanf(tok, "%x:%x", &off, &val) != 2) {
+			dev_warn(isp->dev, "bad ovr_list token '%s'\n", tok);
+			continue;
+		}
+		writel(val, isp->base + off);
+		dev_info(isp->dev,
+			 "ovr[%u]: [0x%04x] <= 0x%08x (read 0x%08x)\n",
+			 n, off, val, readl(isp->base + off));
+		n++;
+	}
+	kfree(list);
+	dev_info(isp->dev, "ovr_list applied %u entries\n", n);
+}
+
+/*
+ * The SENINF / CSI-2 PHY replay tables are vendor snapshots taken while
+ * only one sensor streamed, so each also carries idle values for the
+ * other path.  Replaying those over a live stream breaks it, so only the
+ * registers owned by the path being started are written; the shared ones
+ * (SENINF_TOP_MUX_CTRL_0, CAM_MUX_SRC_SEL, CAM_MUX_EN) are written
+ * field-wise in mtk_isp5_replay_seninf().
+ *
+ *   front (IMX355):  seninf3 (0x2000 block, incl. its CSI-2 receiver),
+ *                    SENINF mux 0 (0xd00 block), cam mux 0, PHY port 1
+ *                    (0x4000..0x7fff)
+ *   rear  (OV16A10): seninf5 (0x4000 block, incl. its CSI-2 receiver),
+ *                    SENINF mux 0 (the Android rear route), cam mux 0,
+ *                    PHY port 2 (0x8000..0xbfff)
+ */
+static bool mtk_isp5_seninf_skip(u32 off, bool rear)
+{
+	if (off == 0x0010 || off == 0x0404 || off == 0x0410)
+		return true;
+
+	if (rear) {
+		switch (off) {
+		case 0x0064:	/* front path top-setting */
+		case 0x0434:	/* cam mux 5 VC/DT */
+		case 0x0554:	/* cam mux 5 check size */
+		case 0x0558:
+			return true;
+		}
+		if (off >= 0x1d00 && off < 0x1e00)	/* SENINF mux 1 */
+			return true;
+		return off >= 0x2000 && off < 0x3000;	/* seninf3 (front) */
+	}
+
+	switch (off) {
+	case 0x0068:	/* rear path top-setting */
+	case 0x0434:	/* cam mux 5 VC/DT */
+	case 0x0554:	/* cam mux 5 check size */
+	case 0x0558:
+		return true;
+	}
+	if (off >= 0x1d00 && off < 0x1e00)	/* rear SENINF mux 1 */
+		return true;
+	return off >= 0x4000 && off < 0x5000;	/* seninf5 (rear) */
+}
+
+static bool mtk_isp5_phy_skip(u32 off, bool rear)
+{
+	/* port 1 (0x4000..0x7fff) is the front IMX355 PHY and port 2
+	 * (0x8000..0xbfff) the rear OV16A10 PHY. */
+	if (rear)
+		return off >= 0x4000 && off < 0x8000;
+	return off >= 0x8000 && off < 0xc000;
+}
+
+static void mtk_isp5_write_table_skip(void __iomem *base,
+				      const struct mtk_isp5_reg *t, size_t n,
+				      bool (*skip)(u32 off, bool rear),
+				      bool rear)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		if (!skip(t[i].off, rear))
+			writel(t[i].val, base + t[i].off);
+}
+
+static void mtk_isp5_cq_disarm(void __iomem *base)
+{
+	int i;
+
+	writel(0, base + ISP5_CQ_EN);
+	for (i = 0; i < ISP5_CQ_THR_COUNT; i++)
+		writel(0, base + ISP5_CQ_THR_CTL(i));
+}
+
+/* Commit the shadow bank: CTL_MISC bit 4 0 -> 1. */
+static void mtk_isp5_db_toggle(struct mtk_isp5 *isp)
+{
+	u32 v = readl(isp->base + ISP5_CTL_MISC);
+
+	writel(v & ~ISP5_CTL_MISC_DB_EN, isp->base + ISP5_CTL_MISC);
+	writel(v | ISP5_CTL_MISC_DB_EN, isp->base + ISP5_CTL_MISC);
+}
+
+static void mtk_isp5_camsys_halt(struct mtk_isp5 *isp)
+{
+	if (!isp->camsys)
+		return;
+
+	/* Vendor ISP_ConfigDMAControl(): CAMSYS HALT*_EN. */
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_0, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_1, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_2, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_3, ISP5_CAMSYS_HALT_VAL_W);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_4, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_5, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_6, ISP5_CAMSYS_HALT_VAL);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_7, ISP5_CAMSYS_HALT_VAL_W);
+	regmap_write(isp->camsys, ISP5_CAMSYS_HALT_8, ISP5_CAMSYS_HALT_VAL_W);
+}
+
+static void mtk_isp5_larb_sleep_protect_off(void __iomem *larb)
+{
+	u32 v = readl(larb + LARB_SLP_CON);
+	int i;
+
+	if (!(v & BIT(0)))
+		return;
+	writel(v & ~BIT(0), larb + LARB_SLP_CON);
+	for (i = 0; i < 500; i++) {
+		if (!(readl(larb + LARB_SLP_CON) & BIT(16)))
+			break;
+		udelay(100);
+	}
+}
+
+static void mtk_isp5_smi_configure(struct mtk_isp5 *isp)
+{
+	u32 v, m;
+	int i;
+
+	/* LARB13: shared SENINF / ISP master port. */
+	mtk_isp5_larb_sleep_protect_off(isp->larb13);
+	v = readl(isp->larb13 + LARB_CMD_THRT_CON);
+	v &= ~(0xf << 4);
+	v |= (5 << 4);
+	writel(v, isp->larb13 + LARB_CMD_THRT_CON);
+	writel(1, isp->larb13 + LARB_SW_FLAG);
+	for (i = 0; i < ARRAY_SIZE(mtk_isp5_larb13_ostdl); i++)
+		writel(mtk_isp5_larb13_ostdl[i],
+		       isp->larb13 + LARB_OSTDL_PORT + i * 4);
+	for (i = 0; i < 12; i++) {
+		m = readl(isp->larb13 + LARB_NONSEC_CON + i * 4);
+		m &= ~BIT(0);		/* physical address mode */
+		m &= ~(0x1f << 4);
+		m |= (2 << 4);		/* vendor m4u domain 2 */
+		writel(m, isp->larb13 + LARB_NONSEC_CON + i * 4);
+	}
+
+	/* LARB16: CAM_RAWA IMGO DMA port. */
+	mtk_isp5_larb_sleep_protect_off(isp->larb16);
+	writel(0x00370256, isp->larb16 + LARB_CMD_THRT_CON);
+	writel(0x00008000, isp->larb16 + 0x78);
+	writel(1, isp->larb16 + LARB_SW_FLAG);
+	for (i = 0; i < ARRAY_SIZE(mtk_isp5_larb16_ostdl); i++)
+		writel(mtk_isp5_larb16_ostdl[i],
+		       isp->larb16 + LARB_OSTDL_PORT + i * 4);
+	for (i = 0; i < 17; i++) {
+		m = readl(isp->larb16 + LARB_NONSEC_CON + i * 4);
+		m &= ~BIT(0);
+		m &= ~(0x1f << 4);
+		m |= (2 << 4);
+		writel(m, isp->larb16 + LARB_NONSEC_CON + i * 4);
+	}
+
+	mtk_isp5_write_table(isp->seninf + ISP5_SMI_SUBCOM,
+			      mtk_isp5_smi_subcom,
+			      ARRAY_SIZE(mtk_isp5_smi_subcom));
+}
+
+static void mtk_isp5_dump(struct mtk_isp5 *isp, const char *tag)
+{
+	dev_info(isp->dev,
+		 "%s: CTL_EN=0x%08x DMA_EN=0x%08x MISC=0x%08x INT=0x%08x INT2=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_CTL_EN),
+		 readl(isp->base + ISP5_CTL_DMA_EN),
+		 readl(isp->base + ISP5_CTL_MISC),
+		 readl(isp->base + ISP5_CTL_RAW_INT_STATUS),
+		 readl(isp->base + ISP5_CTL_RAW_INT2_STATUS));
+	dev_info(isp->dev,
+		 "%s: FBC1 out=0x%08x in=0x%08x FBC2 out=0x%08x in=0x%08x base in=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_FBC_IMGO_CTL1),
+		 readl(isp->inner + ISP5_FBC_IMGO_CTL1),
+		 readl(isp->base + ISP5_FBC_IMGO_CTL2),
+		 readl(isp->inner + ISP5_FBC_IMGO_CTL2),
+		 readl(isp->inner + ISP5_IMGO_BASE_ADDR));
+	dev_info(isp->dev,
+		 "%s: TG_SEN=0x%08x TG_VF=0x%08x FRM=0x%08x INTER=0x%08x IMGO base=0x%08x xs=0x%x ys=0x%x str=0x%x\n",
+		 tag,
+		 readl(isp->base + ISP5_TG_SEN_MODE),
+		 readl(isp->base + ISP5_TG_VF_CON),
+		 readl(isp->base + ISP5_TG_FRMSIZE_ST),
+		 readl(isp->base + ISP5_TG_INTER_ST),
+		 readl(isp->base + ISP5_IMGO_BASE_ADDR),
+		 readl(isp->base + ISP5_IMGO_XSIZE),
+		 readl(isp->base + ISP5_IMGO_YSIZE),
+		 readl(isp->base + ISP5_IMGO_STRIDE));
+	dev_info(isp->dev,
+		 "%s: RRZO base=0x%08x xs=0x%x ys=0x%x str=0x%x FBC_RRZO=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_RRZO_BASE_ADDR),
+		 readl(isp->base + ISP5_RRZO_BASE_ADDR + 0x0c),
+		 readl(isp->base + ISP5_RRZO_BASE_ADDR + 0x10),
+		 readl(isp->base + ISP5_RRZO_BASE_ADDR + 0x14),
+		 readl(isp->base + ISP5_FBC_RRZO_CTL1));
+	dev_info(isp->dev,
+		 "%s: YUVO base=0x%08x xs=0x%x ys=0x%x str=0x%x CON=0x%08x CON2=0x%08x CON3=0x%08x DRS=0x%08x FBC_YUVO=0x%08x INT2_EN=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_YUVO_BASE_ADDR),
+		 readl(isp->base + ISP5_YUVO_BASE_ADDR + 0x0c),
+		 readl(isp->base + ISP5_YUVO_BASE_ADDR + 0x10),
+		 readl(isp->base + ISP5_YUVO_BASE_ADDR + 0x14),
+		 readl(isp->base + 0x49f8),
+		 readl(isp->base + 0x49fc),
+		 readl(isp->base + 0x4a00),
+		 readl(isp->base + 0x49e8),
+		 readl(isp->base + ISP5_FBC_YUVO_CTL1),
+		 readl(isp->base + ISP5_CTL_RAW_INT2_EN));
+	dev_info(isp->dev,
+		 "%s: CTL_EN2=0x%08x AFO base=0x%08x sec=0x%08x fh=0x%08x xs=0x%x ys=0x%x str=0x%x fbc=0x%08x err=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_CTL_EN2),
+		 readl(isp->base + ISP5_AFO_BASE_ADDR),
+		 readl(isp->base + ISP5_AFO_SEC_BASE_ADDR),
+		 readl(isp->base + ISP5_AFO_FH_BASE_ADDR),
+		 readl(isp->base + ISP5_AFO_XSIZE),
+		 readl(isp->base + ISP5_AFO_YSIZE),
+		 readl(isp->base + ISP5_AFO_STRIDE),
+		 readl(isp->base + ISP5_FBC_AFO_CTL1),
+		 readl(isp->base + ISP5_AFO_ERR_STAT));
+	dev_info(isp->dev,
+		 "%s: CTL_EN3=0x%08x INT2_EN=0x%08x FH_EN0=0x%08x FH_EN1=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_CTL_EN3),
+		 readl(isp->base + ISP5_CTL_RAW_INT2_EN),
+		 readl(isp->base + ISP5_DMA_FH_EN0),
+		 readl(isp->base + ISP5_DMA_FH_EN1));
+	dev_info(isp->dev,
+		 "%s: CRZO base=0x%08x ofst=0x%08x xs=0x%x ys=0x%x str=0x%x fh=0x%08x sec=0x%08x hdr9=0x%08x FBC1=0x%08x FBC2=0x%08x\n",
+		 tag,
+		 readl(isp->base + ISP5_CRZO_BASE_ADDR),
+		 readl(isp->base + ISP5_CRZO_OFST_ADDR),
+		 readl(isp->base + ISP5_CRZO_XSIZE),
+		 readl(isp->base + ISP5_CRZO_YSIZE),
+		 readl(isp->base + ISP5_CRZO_STRIDE),
+		 readl(isp->base + ISP5_PORT_FH_BASE(ISP5_CRZO_BASE_ADDR)),
+		 readl(isp->base + ISP5_PORT_SEC_BASE(ISP5_CRZO_BASE_ADDR)),
+		 readl(isp->base + ISP5_CRZO_HEADER_TAG9),
+		 readl(isp->base + ISP5_FBC_CRZO_CTL1),
+		 readl(isp->base + ISP5_FBC_CRZO_CTL2));
+	dev_info(isp->dev,
+		 "%s: CRZ ctl=0x%08x in=0x%08x out=0x%08x coef=0x%08x/0x%08x MRG=0x%08x/0x%08x/0x%08x 0x%08x/0x%08x/0x%08x RRZ_OUT=0x%08x\n",
+		 tag,
+		 readl(isp->base + 0x028c0),
+		 readl(isp->base + 0x028c4),
+		 readl(isp->base + 0x028c8),
+		 readl(isp->base + 0x028cc),
+		 readl(isp->base + 0x028d0),
+		 readl(isp->base + 0x02bc0),
+		 readl(isp->base + 0x02bc4),
+		 readl(isp->base + 0x02bc8),
+		 readl(isp->base + 0x02c00),
+		 readl(isp->base + 0x02c04),
+		 readl(isp->base + 0x02c08),
+		 readl(isp->base + 0x01108));
+}
+
+static void mtk_isp5_tg_stop(struct mtk_isp5 *isp, bool block_db_load)
+{
+	u32 v;
+	int i;
+
+	if (block_db_load)
+		writel(readl(isp->base + ISP5_TG_PATH_CFG) |
+		       ISP5_TG_PATH_DB_LOAD_DIS,
+		       isp->base + ISP5_TG_PATH_CFG);
+
+	v = readl(isp->base + ISP5_TG_VF_CON) & ~ISP5_TG_VF_EN;
+	writel(v, isp->base + ISP5_TG_VF_CON);
+	for (i = 0; i < 200; i++) {
+		if (!(readl(isp->base + ISP5_TG_VF_CON) & ISP5_TG_VF_EN))
+			break;
+		usleep_range(50, 100);
+	}
+	v = readl(isp->base + ISP5_TG_SEN_MODE) & ~ISP5_TG_CMOS_EN;
+	writel(v, isp->base + ISP5_TG_SEN_MODE);
+	usleep_range(1000, 2000);
+}
+
+static void mtk_isp5_tg_start(struct mtk_isp5 *isp)
+{
+	u32 v;
+
+	v = readl(isp->base + ISP5_TG_SEN_MODE) | ISP5_TG_CMOS_EN;
+	writel(v, isp->base + ISP5_TG_SEN_MODE);
+	v = readl(isp->base + ISP5_TG_VF_CON) | ISP5_TG_VF_EN;
+	writel(v, isp->base + ISP5_TG_VF_CON);
+}
+
+/*
+ * Point one DMA port at a buffer (direct register mode).  Besides the base
+ * register the frame-handler base (+0x2c) and the "sec" base (+0x58) also
+ * hold Android physical addresses from the replay snapshot; keep all three
+ * in sync whenever the base moves (FH/FBC are off, but stale addresses must
+ * never be left behind).
+ */
+static void mtk_isp5_port_set_base(struct mtk_isp5_port *port,
+				   dma_addr_t dma_addr)
+{
+	struct mtk_isp5 *isp = port->isp;
+	u32 requested = lower_32_bits(dma_addr);
+	u32 addr;
+	u32 fh_addr;
+	const bool afo = port->id == MTK_ISP5_PORT_AFO;
+	const bool crzo = port->id == MTK_ISP5_PORT_CRZO;
+	const bool crzo_no_fh = crzo && (mtk_isp5_crzo_mode & CRZO_MODE_NO_FH);
+	const bool crzo_tag9_toggle = crzo &&
+		(mtk_isp5_crzo_mode & CRZO_MODE_TAG9_TOGGLE);
+
+	/* The AFO DMA ignores base rewrites after start; keep it on the
+	 * coherent drop buffer and relay the stats into vb2 buffers. */
+	if (afo && mtk_isp5_afo_relay)
+		dma_addr = port->drop_dma;
+	addr = lower_32_bits(dma_addr);
+	if (port->fh_zero || crzo_no_fh)
+		fh_addr = 0;
+	else if (crzo && port->fh_buf)
+		fh_addr = lower_32_bits(port->fh_dma);
+	else
+		fh_addr = addr;
+
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_DMA_TOGGLE))
+		writel(readl(isp->base + ISP5_CTL_DMA_EN) & ~port->dma_en_bit,
+		       isp->base + ISP5_CTL_DMA_EN);
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_EN2_TOGGLE))
+		writel(readl(isp->base + ISP5_CTL_EN2) & ~ISP5_CTL_EN2_AF_STAT,
+		       isp->base + ISP5_CTL_EN2);
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_DB_OFF))
+		writel(readl(isp->base + ISP5_CTL_MISC) & ~ISP5_CTL_MISC_DB_EN,
+		       isp->base + ISP5_CTL_MISC);
+	if (crzo_tag9_toggle)
+		writel(readl(isp->base + ISP5_CRZO_HEADER_TAG9) & ~BIT(0),
+		       isp->base + ISP5_CRZO_HEADER_TAG9);
+
+	if (crzo && (mtk_isp5_crzo_mode & CRZO_MODE_VENDOR_ORDER)) {
+		writel(addr, isp->base + port->sec_reg);
+		writel(0, isp->base + port->base_reg + 0x04);
+		writel(addr, isp->base + port->base_reg);
+		if (!(mtk_isp5_crzo_mode & CRZO_MODE_SKIP_FH) || crzo_no_fh)
+			writel(fh_addr, isp->base + port->fh_reg);
+		if (mtk_isp5_base_both) {
+			writel(addr, isp->inner + port->sec_reg);
+			writel(0, isp->inner + port->base_reg + 0x04);
+			writel(addr, isp->inner + port->base_reg);
+			if (!(mtk_isp5_crzo_mode & CRZO_MODE_SKIP_FH) ||
+			    crzo_no_fh)
+				writel(fh_addr, isp->inner + port->fh_reg);
+		}
+	} else {
+		if (crzo && (mtk_isp5_crzo_mode & CRZO_MODE_DMA_TOGGLE))
+			writel(readl(isp->base + ISP5_CTL_DMA_EN) & ~port->dma_en_bit,
+			       isp->base + ISP5_CTL_DMA_EN);
+		if ((!afo || !(mtk_isp5_afo_mode & AFO_MODE_SKIP_BASE)) &&
+		    !(crzo && (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_MAIN) &&
+		      port->n_done))
+			writel(addr, isp->base + port->base_reg);
+		if (crzo)
+			writel(0, isp->base + port->base_reg + 0x04);
+		if (!(crzo && (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_FH)) ||
+		    crzo_no_fh)
+			writel(fh_addr, isp->base + port->fh_reg);
+		if ((!afo || !(mtk_isp5_afo_mode & AFO_MODE_SKIP_SEC)) &&
+		    !(crzo && (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_SEC)))
+			writel(addr, isp->base + port->sec_reg);
+		if (mtk_isp5_base_both ||
+		    (afo && (mtk_isp5_afo_mode & AFO_MODE_INNER))) {
+			writel(addr, isp->inner + port->base_reg);
+			writel(fh_addr, isp->inner + port->fh_reg);
+			writel(addr, isp->inner + port->sec_reg);
+		}
+		if (crzo && (mtk_isp5_crzo_mode & CRZO_MODE_DMA_TOGGLE))
+			writel(readl(isp->base + ISP5_CTL_DMA_EN) | port->dma_en_bit,
+			       isp->base + ISP5_CTL_DMA_EN);
+		}
+	if (crzo_tag9_toggle)
+		writel(readl(isp->base + ISP5_CRZO_HEADER_TAG9) | BIT(0),
+		       isp->base + ISP5_CRZO_HEADER_TAG9);
+
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_DMA_TOGGLE))
+		writel(readl(isp->base + ISP5_CTL_DMA_EN) | port->dma_en_bit,
+		       isp->base + ISP5_CTL_DMA_EN);
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_EN2_TOGGLE))
+		writel(readl(isp->base + ISP5_CTL_EN2) | ISP5_CTL_EN2_AF_STAT,
+		       isp->base + ISP5_CTL_EN2);
+	if (afo && (mtk_isp5_afo_mode & AFO_MODE_DB_COMMIT))
+		mtk_isp5_db_toggle(isp);
+
+	if (afo && mtk_isp5_afo_dbg)
+		dev_info(isp->dev,
+			 "afo set_base req=0x%08x addr=0x%08x done=%u mode=0x%x base=0x%08x sec=0x%08x fh=0x%08x inner=%08x/%08x/0x%08x misc=0x%08x en2=0x%08x dma=0x%08x int2=0x%08x\n",
+			 requested, addr, port->n_done, mtk_isp5_afo_mode,
+			 readl(isp->base + port->base_reg),
+			 readl(isp->base + port->sec_reg),
+			 readl(isp->base + port->fh_reg),
+			 readl(isp->inner + port->base_reg),
+			 readl(isp->inner + port->sec_reg),
+			 readl(isp->inner + port->fh_reg),
+			 readl(isp->base + ISP5_CTL_MISC),
+			 readl(isp->base + ISP5_CTL_EN2),
+			 readl(isp->base + ISP5_CTL_DMA_EN),
+			 readl(isp->base + ISP5_CTL_RAW_INT2_EN));
+}
+
+static bool mtk_isp5_port_always_armed(const struct mtk_isp5_port *port)
+{
+	if (!mtk_isp5_arm_idle)
+		return false;
+	/* With afo_relay=1 the AFO DMA stays on its coherent drop buffer for
+	 * the whole pipeline lifetime, so keep it armed like the output ports
+	 * and only gate AF_STAT when the AFO node starts/stops.  Toggling
+	 * CTL_DMA_EN on a live pipeline loses one frame slot on another port. */
+	if (port->id == MTK_ISP5_PORT_AFO)
+		return mtk_isp5_afo_relay;
+	return port->id == MTK_ISP5_PORT_IMGO ||
+	       port->id == MTK_ISP5_PORT_RRZO ||
+	       port->id == MTK_ISP5_PORT_YUVO ||
+	       port->id == MTK_ISP5_PORT_AAO ||
+	       port->id == MTK_ISP5_PORT_CRZO;
+}
+
+static bool mtk_isp5_port_arm_at_start(const struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+
+	if (!port->registered)
+		return false;
+	if (port->rear_only && !isp->rear_stream)
+		return false;
+	if (mtk_isp5_port_always_armed(port))
+		return true;
+	if (port->streaming)
+		return true;
+	/* AFO has no done IRQ of its own and syncs on IMGO_DONE, so keep
+	 * IMGO armed when AFO is streaming (legacy arm_idle=0 path). */
+	return port->id == MTK_ISP5_PORT_IMGO &&
+	       isp->ports[MTK_ISP5_PORT_AFO].streaming;
+}
+
+static void mtk_isp5_port_dynamic_prepare(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+
+	if (port->id == MTK_ISP5_PORT_CRZO) {
+		mtk_isp5_port_geometry(port);
+		mtk_isp5_crzo_fbc_disable(isp, port);
+		return;
+	}
+
+	if (port->id != MTK_ISP5_PORT_AFO) {
+		if (!port->keep_geometry)
+			mtk_isp5_port_geometry(port);
+		if (port->fbc_reg)
+			writel(0, isp->base + port->fbc_reg);
+		return;
+	}
+
+	if (port->fbc_reg &&
+	    !(port->id == MTK_ISP5_PORT_AFO &&
+	      (mtk_isp5_afo_mode & AFO_MODE_KEEP_FBC)))
+		writel(0, isp->base + port->fbc_reg);
+}
+
+static void mtk_isp5_port_dynamic_commit(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	unsigned long flags;
+	u32 v;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	port->prearm_ready = true;
+	port->streaming = true;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	if (mtk_isp5_port_always_armed(port))
+		return;
+
+	if (port->id == MTK_ISP5_PORT_CRZO) {
+		mtk_isp5_crzo_apply_dyuv(isp);
+		mtk_isp5_crzo_enable_ctl(isp);
+		v = readl(isp->base + ISP5_CRZO_HEADER_TAG9) | BIT(0);
+		writel(v, isp->base + ISP5_CRZO_HEADER_TAG9);
+		if (!(mtk_isp5_crzo_mode & CRZO_MODE_NO_FH)) {
+			v = readl(isp->base + ISP5_DMA_FH_EN0) |
+			    ISP5_DMA_FH_CRZO_EN;
+			writel(v, isp->base + ISP5_DMA_FH_EN0);
+			v = readl(isp->base + ISP5_DMA_FH_EN1) |
+			    ISP5_DMA_FH_CRZO_EN;
+			writel(v, isp->base + ISP5_DMA_FH_EN1);
+		} else {
+			v = readl(isp->base + ISP5_DMA_FH_EN0) &
+			    ~ISP5_DMA_FH_CRZO_EN;
+			writel(v, isp->base + ISP5_DMA_FH_EN0);
+			v = readl(isp->base + ISP5_DMA_FH_EN1) &
+			    ~ISP5_DMA_FH_CRZO_EN;
+			writel(v, isp->base + ISP5_DMA_FH_EN1);
+		}
+		v = readl(isp->base + ISP5_CTL_DMA_EN) | port->dma_en_bit;
+		writel(v, isp->base + ISP5_CTL_DMA_EN);
+		v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) | port->done_bit;
+		writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+		return;
+	}
+
+	if (port->id != MTK_ISP5_PORT_AFO) {
+		if (port->id == MTK_ISP5_PORT_IMGO) {
+			writel(readl(isp->base + ISP5_DMA_FH_EN0) |
+			       ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN0);
+			writel(readl(isp->base + ISP5_DMA_FH_EN1) |
+			       ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN1);
+		}
+		v = readl(isp->base + ISP5_CTL_DMA_EN) | port->dma_en_bit;
+		writel(v, isp->base + ISP5_CTL_DMA_EN);
+		v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) | port->done_bit;
+		writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+		return;
+	}
+
+	v = readl(isp->base + ISP5_CTL_EN2) | ISP5_CTL_EN2_AF_STAT;
+	writel(v, isp->base + ISP5_CTL_EN2);
+	if (!(mtk_isp5_afo_mode & AFO_MODE_NO_FH)) {
+		writel(readl(isp->base + ISP5_DMA_FH_EN0) |
+		       ISP5_DMA_FH_AFO_EN, isp->base + ISP5_DMA_FH_EN0);
+		writel(readl(isp->base + ISP5_DMA_FH_EN1) |
+		       ISP5_DMA_FH_AFO_EN, isp->base + ISP5_DMA_FH_EN1);
+	}
+	v = readl(isp->base + ISP5_CTL_DMA_EN) | port->dma_en_bit;
+	writel(v, isp->base + ISP5_CTL_DMA_EN);
+	v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) | port->done_bit;
+	writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+}
+
+static void mtk_isp5_port_dynamic_disable(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	u32 v;
+
+	if (mtk_isp5_port_always_armed(port))
+		return;
+
+	if (port->id == MTK_ISP5_PORT_CRZO) {
+		v = readl(isp->base + ISP5_CTL_DMA_EN) & ~port->dma_en_bit;
+		writel(v, isp->base + ISP5_CTL_DMA_EN);
+		v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) & ~port->done_bit;
+		writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+		v = readl(isp->base + ISP5_CRZO_HEADER_TAG9) & ~BIT(0);
+		writel(v, isp->base + ISP5_CRZO_HEADER_TAG9);
+		v = readl(isp->base + ISP5_DMA_FH_EN0) & ~ISP5_DMA_FH_CRZO_EN;
+		writel(v, isp->base + ISP5_DMA_FH_EN0);
+		v = readl(isp->base + ISP5_DMA_FH_EN1) & ~ISP5_DMA_FH_CRZO_EN;
+		writel(v, isp->base + ISP5_DMA_FH_EN1);
+		v = readl(isp->base + ISP5_CTL_EN) & ~ISP5_CTL_CRZO_EN;
+		writel(v, isp->base + ISP5_CTL_EN);
+		return;
+	}
+
+	if (port->id != MTK_ISP5_PORT_AFO) {
+		/* AFO syncs its completion on IMGO_DONE, so keep IMGO's
+		 * DMA armed (it is parked on its drop buffer by the caller)
+		 * while AFO keeps streaming. */
+		if (port->id == MTK_ISP5_PORT_IMGO &&
+		    isp->ports[MTK_ISP5_PORT_AFO].registered &&
+		    isp->ports[MTK_ISP5_PORT_AFO].streaming)
+			return;
+		if (port->id == MTK_ISP5_PORT_IMGO) {
+			writel(readl(isp->base + ISP5_DMA_FH_EN0) &
+			       ~ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN0);
+			writel(readl(isp->base + ISP5_DMA_FH_EN1) &
+			       ~ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN1);
+		}
+		v = readl(isp->base + ISP5_CTL_DMA_EN) & ~port->dma_en_bit;
+		writel(v, isp->base + ISP5_CTL_DMA_EN);
+		v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) & ~port->done_bit;
+		writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+		return;
+	}
+
+	v = readl(isp->base + ISP5_CTL_DMA_EN) & ~port->dma_en_bit;
+	writel(v, isp->base + ISP5_CTL_DMA_EN);
+	v = readl(isp->base + ISP5_CTL_RAW_INT2_EN) & ~port->done_bit;
+	writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+	v = readl(isp->base + ISP5_CTL_EN2) & ~ISP5_CTL_EN2_AF_STAT;
+	writel(v, isp->base + ISP5_CTL_EN2);
+	writel(readl(isp->base + ISP5_DMA_FH_EN0) & ~ISP5_DMA_FH_AFO_EN,
+	       isp->base + ISP5_DMA_FH_EN0);
+	writel(readl(isp->base + ISP5_DMA_FH_EN1) & ~ISP5_DMA_FH_AFO_EN,
+	       isp->base + ISP5_DMA_FH_EN1);
+}
+
+/*
+ * Program the DMA line/frame size registers from the port format.  For the
+ * IMGO/RRZO/YUVO block the four size registers sit at +0x0c..+0x14 from the
+ * base address register (as IMGO: 0x482c..0x4834), and XSIZE is "bytes per
+ * line - 1".  RRZO keeps the geometry of the replayed table (front 2128x1200
+ * stride 4000, rear 1600x1200 stride 3008; its XSIZE is packed FG_BAYER10
+ * line bytes minus one) so it sets keep_geometry.
+ */
+/* Program the P1 white-balance gains (see ISP5_WB_GAIN_* above). */
+static void mtk_isp5_wb_apply(struct mtk_isp5 *isp)
+{
+	u32 r = isp->wb_r ? isp->wb_r->val :
+		(isp->rear_stream ? ISP5_WB_R_REAR_DEFAULT : ISP5_WB_R_DEFAULT);
+	u32 b = isp->wb_b ? isp->wb_b->val :
+		(isp->rear_stream ? ISP5_WB_B_REAR_DEFAULT : ISP5_WB_B_DEFAULT);
+	u32 gb = (ISP5_WB_GAIN_1X << 16) | b;
+	u32 rg = (r << 16) | ISP5_WB_GAIN_1X;
+
+	writel(gb, isp->base + ISP5_WB_GAIN_GB);
+	writel(rg, isp->base + ISP5_WB_GAIN_RG);
+	writel(gb, isp->inner + ISP5_WB_GAIN_GB);
+	writel(rg, isp->inner + ISP5_WB_GAIN_RG);
+}
+
+/* Live WB gain update while streaming; otherwise hw_start applies it. */
+static int mtk_isp5_wb_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct mtk_isp5 *isp =
+		container_of(ctrl->handler, struct mtk_isp5, ctrl_handler);
+
+	if (isp->streaming && pm_runtime_get_if_in_use(isp->dev)) {
+		mtk_isp5_wb_apply(isp);
+		pm_runtime_put(isp->dev);
+	}
+	return 0;
+}
+
+static const struct v4l2_ctrl_ops mtk_isp5_ctrl_ops = {
+	.s_ctrl = mtk_isp5_wb_s_ctrl,
+};
+
+static int mtk_isp5_ctrls_init(struct mtk_isp5 *isp)
+{
+	v4l2_ctrl_handler_init(&isp->ctrl_handler, 2);
+	isp->wb_r = v4l2_ctrl_new_std(&isp->ctrl_handler, &mtk_isp5_ctrl_ops,
+				      V4L2_CID_RED_BALANCE, 0x100, 0x800, 1,
+				      ISP5_WB_R_DEFAULT);
+	isp->wb_b = v4l2_ctrl_new_std(&isp->ctrl_handler, &mtk_isp5_ctrl_ops,
+				      V4L2_CID_BLUE_BALANCE, 0x100, 0x800, 1,
+				      ISP5_WB_B_DEFAULT);
+	if (isp->ctrl_handler.error) {
+		int ret = isp->ctrl_handler.error;
+
+		v4l2_ctrl_handler_free(&isp->ctrl_handler);
+		isp->wb_r = NULL;
+		isp->wb_b = NULL;
+		return ret;
+	}
+	isp->v4l2_dev.ctrl_handler = &isp->ctrl_handler;
+	return 0;
+}
+
+static void mtk_isp5_port_geometry(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	u32 xsize;
+
+	if (port->id == MTK_ISP5_PORT_CRZO)
+		xsize = port->pix.width * 2 - 1;	/* YUYV line bytes - 1 */
+	else
+		xsize = port->pix.bytesperline - 1;
+
+	writel(0, isp->base + port->base_reg + 0x04);
+	writel(xsize, isp->base + port->base_reg + 0x0c);
+	writel(port->pix.height - 1, isp->base + port->base_reg + 0x10);
+	writel(port->pix.bytesperline, isp->base + port->base_reg + 0x14);
+}
+
+/*
+ * Vendor ISP_Reset() for CAM_A: write CTL_SW_CTL 0 -> 1 (start), wait for
+ * bit 1 (idle/reset done), then 4 -> 0.  Without this the block can stay
+ * wedged across a driver reload / after an aborted stream: the TG runs
+ * (TG_VF_CON VF_EN=1) but no VS/SOF ever reaches it, so no interrupt and
+ * no frame regardless of the replayed register state.
+ */
+static void mtk_isp5_sw_reset(struct mtk_isp5 *isp)
+{
+	u32 v;
+	int i;
+
+	writel(0, isp->base + ISP5_CTL_SW_CTL);
+	writel(1, isp->base + ISP5_CTL_SW_CTL);
+	for (i = 0; i < 100; i++) {
+		v = readl(isp->base + ISP5_CTL_SW_CTL);
+		if ((v & 0x2) == 0x2)
+			break;
+		usleep_range(100, 200);
+	}
+	if (i == 100)
+		dev_warn(isp->dev, "CAM_A soft reset timeout (SW_CTL=0x%x)\n",
+			 v);
+	writel(4, isp->base + ISP5_CTL_SW_CTL);
+	writel(0, isp->base + ISP5_CTL_SW_CTL);
+}
+
+/*
+ * Program the pipeline (IMX355 -> SENINF3 -> mux 0 -> CAM_A for the front
+ * profile, OV16A10 -> SENINF5 -> mux 0 -> CAM_A for the rear profile) and
+ * start the TG.  The sequence mirrors the verified diagnostic `fsp-1`:
+ *  - SMI (larb13/larb16/sub-common)
+ *  - SENINF + CSI-2 PHY replay
+ *  - CAM_A soft reset + replay with CTL_EN bit 6 cleared (front)
+ *  - direct mode: CQ off, CTL_MISC DB off, DMA2/FH disarmed
+ *  - TG stop -> IMGO setup -> DB commit -> TG start
+ */
+#define MTK_ISP5_SENINF3_OFF	0x2000	/* front: seninf3 + its CSI-2 */
+#define MTK_ISP5_SENINF5_OFF	0x4000	/* rear:  seninf5 + its CSI-2 */
+#define MTK_ISP5_SENINF_CSI2_CTRL	0x0210
+#define MTK_ISP5_SENINF_CSI2_EN		0x0a00
+#define MTK_ISP5_SENINF_CSI2_IRQ_ST	0x0ac8
+#define MTK_ISP5_SENINF_CSI2_PKT_CNT	0x0adc
+
+static inline u32 mtk_isp5_seninf_off(struct mtk_isp5 *isp)
+{
+	return isp->rear_stream ? MTK_ISP5_SENINF5_OFF : MTK_ISP5_SENINF3_OFF;
+}
+
+static inline u32 mtk_isp5_seninf_read(struct mtk_isp5 *isp, u32 off)
+{
+	return readl(isp->seninf + mtk_isp5_seninf_off(isp) + off);
+}
+
+/*
+ * Vendor SeninfDrvImp::reset() runs on every stream start: it pulses the
+ * CSI-2 controller soft reset (SENINF_CSI2_CTRL bit 4) and the software
+ * reset of the SENINF mux routed to this instance (SENINF_MUX_CTRL_0
+ * bit 2).  Without it the CSI-2 receiver occasionally comes up with
+ * ERR_FRAME_SYNC (0xac8 bit 0, frame-sync error bits 16..23) and never
+ * reports FE_RECEIVE: the packet counter keeps running but the TG never
+ * sees a frame end (TG_FRMSIZE_ST stalls at 0x0cc03fff) until the sensor
+ * is restarted.
+ */
+static void mtk_isp5_seninf_sw_reset(struct mtk_isp5 *isp)
+{
+	u32 v;
+
+	v = mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_CTRL);
+	writel(v | BIT(4), isp->seninf + mtk_isp5_seninf_off(isp) +
+	       MTK_ISP5_SENINF_CSI2_CTRL);
+	udelay(1);
+	writel(v & ~BIT(4), isp->seninf + mtk_isp5_seninf_off(isp) +
+	       MTK_ISP5_SENINF_CSI2_CTRL);
+
+	/* SENINF mux 0 lives at +0xd00 (global mux block 0); both profiles
+	 * route through it (the front via seninf3, the rear via seninf5). */
+	v = readl(isp->seninf + 0x0d00);	/* SENINF_MUX_CTRL_0 */
+	writel(v | BIT(2), isp->seninf + 0x0d00);
+	udelay(1);
+	writel(v & ~BIT(2), isp->seninf + 0x0d00);
+}
+
+/*
+ * Replay the SENINF + CSI-2 PHY state of the active profile.  The shared
+ * registers are written field-wise so the other camera path survives:
+ * SENINF_TOP_MUX_CTRL_0 byte 0 = SENINF mux 0 source (block 2 = seninf3
+ * for the front, block 4 = seninf5 for the rear; byte 1 belongs to
+ * SENINF mux 1), then enable cam mux 0 (both profiles feed CAM_A
+ * through it).
+ */
+static void mtk_isp5_replay_seninf(struct mtk_isp5 *isp)
+{
+	u32 v;
+
+	if (isp->rear_stream) {
+		mtk_isp5_write_table_skip(isp->seninf, mtk_isp5_rear_seninf,
+					  ARRAY_SIZE(mtk_isp5_rear_seninf),
+					  mtk_isp5_seninf_skip, true);
+		mtk_isp5_write_table_skip(isp->phy, mtk_isp5_rear_phy,
+					  ARRAY_SIZE(mtk_isp5_rear_phy),
+					  mtk_isp5_phy_skip, true);
+	} else {
+		mtk_isp5_write_table_skip(isp->seninf, mtk_isp5_front_seninf,
+					  ARRAY_SIZE(mtk_isp5_front_seninf),
+					  mtk_isp5_seninf_skip, false);
+		mtk_isp5_write_table_skip(isp->phy, mtk_isp5_front_phy,
+					  ARRAY_SIZE(mtk_isp5_front_phy),
+					  mtk_isp5_phy_skip, false);
+	}
+
+	v = readl(isp->seninf + 0x0010);
+	v = (v & 0x00000f00) |
+	    (isp->rear_stream ? 0x03020004 : 0x03020002);
+	writel(v, isp->seninf + 0x0010);
+
+	v = readl(isp->seninf + 0x0410);
+	v |= BIT(0);
+	writel(v, isp->seninf + 0x0410);
+}
+
+static void mtk_isp5_hw_start(struct mtk_isp5 *isp)
+{
+	size_t i;
+	u32 v;
+
+	mtk_isp5_smi_configure(isp);
+
+	/* Stop the receiver, then apply the vendor per-start resets before
+	 * the snapshot replay reconfigures it. */
+	writel(0, isp->seninf + mtk_isp5_seninf_off(isp) +
+	       MTK_ISP5_SENINF_CSI2_EN);
+	mtk_isp5_seninf_sw_reset(isp);
+
+	mtk_isp5_replay_seninf(isp);
+
+	mtk_isp5_sw_reset(isp);
+
+	/* CAM_A outer register replay (front: CTL_EN bit 6 kept clear; the
+	 * rear table already carries its own CTL_EN handling). */
+	if (isp->rear_stream) {
+		mtk_isp5_write_table(isp->base, mtk_isp5_rear_isp,
+				     ARRAY_SIZE(mtk_isp5_rear_isp));
+	} else {
+		for (i = 0; i < ARRAY_SIZE(mtk_isp5_front_isp); i++) {
+			u32 val = mtk_isp5_front_isp[i].val;
+
+			if (mtk_isp5_front_isp[i].off == ISP5_CTL_EN)
+				val &= ~ISP5_CTL_EN_FRONT_BAD;
+			writel(val, isp->base + mtk_isp5_front_isp[i].off);
+		}
+	}
+
+	/*
+	 * Both sensor snapshots were captured with the CRZO_R1 engine
+	 * enabled.  Leaving that gate on while CRZO is not streaming makes
+	 * the CRZO engine overrun its unconfigured DMA state and raises
+	 * IMGO DMA_ERR on every frame (reproduced on the rear path).  Keep
+	 * the engine off at start; the port loop below enables it only for
+	 * an actual CRZO stream.
+	 */
+	v = readl(isp->base + ISP5_CTL_EN) & ~ISP5_CTL_CRZO_EN;
+	writel(v, isp->base + ISP5_CTL_EN);
+
+	mtk_isp5_apply_overrides(isp);
+
+	if (mtk_isp5_misc_ovr >= 0)
+		writel(mtk_isp5_misc_ovr, isp->base + ISP5_CTL_MISC);
+
+	/* The replay carries the snapshot WB gains: overwrite with the
+	 * current control values (defaults == snapshot). */
+	mtk_isp5_wb_apply(isp);
+
+	/* The snapshot still carries Android physical addresses in the
+	 * other DMA ports: disarm everything before any DMA is enabled. */
+	writel(0, isp->base + ISP5_CTL_DMA2_EN);
+	writel(0, isp->base + ISP5_DMA_FH_EN1);
+	v = readl(isp->base + ISP5_DMA_FH_EN0) &
+	    ~(ISP5_DMA_FH_CRZO_EN | ISP5_DMA_FH_AFO_EN |
+	      ISP5_DMA_FH_IMGO_EN);
+	writel(v, isp->base + ISP5_DMA_FH_EN0);
+	v = readl(isp->base + ISP5_CTL_MISC);
+	writel(v & ~ISP5_CTL_MISC_DB_EN, isp->base + ISP5_CTL_MISC);
+	mtk_isp5_cq_disarm(isp->base);
+
+	/* TG off while the DMA is programmed (verified diagnostic order). */
+	mtk_isp5_tg_stop(isp, false);
+
+	if (mtk_isp5_unpacked) {
+		u32 fmt = readl(isp->base + ISP5_CTL_FMT_SEL);
+
+		writel((fmt & ~(0x1f << 4)) |
+		       (ISP5_IMGO_FMT_UNPACKED_10 << 4),
+		       isp->base + ISP5_CTL_FMT_SEL);
+	}
+
+	/*
+	 * Program geometry and arm every DMA port; a port without a queued
+	 * buffer lands in its drop buffer.
+	 */
+	v = 0;
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		struct mtk_isp5_port *p = &isp->ports[i];
+
+		if (!mtk_isp5_port_arm_at_start(p))
+			continue;
+		if (!p->keep_geometry)
+			mtk_isp5_port_geometry(p);
+		mtk_isp5_port_set_base(p, mtk_isp5_port_dma(p));
+		v |= p->dma_en_bit;
+		if (p->id == MTK_ISP5_PORT_IMGO) {
+			writel(readl(isp->base + ISP5_DMA_FH_EN0) |
+			       ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN0);
+			writel(readl(isp->base + ISP5_DMA_FH_EN1) |
+			       ISP5_DMA_FH_IMGO_EN,
+			       isp->base + ISP5_DMA_FH_EN1);
+		}
+		if (p->id == MTK_ISP5_PORT_AFO &&
+		    !(mtk_isp5_afo_mode & AFO_MODE_NO_FH)) {
+			writel(readl(isp->base + ISP5_DMA_FH_EN0) |
+			       ISP5_DMA_FH_AFO_EN,
+			       isp->base + ISP5_DMA_FH_EN0);
+			writel(readl(isp->base + ISP5_DMA_FH_EN1) |
+			       ISP5_DMA_FH_AFO_EN,
+			       isp->base + ISP5_DMA_FH_EN1);
+		}
+		if (p->id == MTK_ISP5_PORT_CRZO) {
+			mtk_isp5_crzo_apply_dyuv(isp);
+			mtk_isp5_crzo_enable_ctl(isp);
+			writel(readl(isp->base + ISP5_CRZO_HEADER_TAG9) |
+			       BIT(0), isp->base + ISP5_CRZO_HEADER_TAG9);
+			if (!(mtk_isp5_crzo_mode & CRZO_MODE_NO_FH)) {
+				writel(readl(isp->base + ISP5_DMA_FH_EN0) |
+				       ISP5_DMA_FH_CRZO_EN,
+				       isp->base + ISP5_DMA_FH_EN0);
+				writel(readl(isp->base + ISP5_DMA_FH_EN1) |
+				       ISP5_DMA_FH_CRZO_EN,
+				       isp->base + ISP5_DMA_FH_EN1);
+			} else {
+				writel(readl(isp->base + ISP5_DMA_FH_EN0) &
+				       ~ISP5_DMA_FH_CRZO_EN,
+				       isp->base + ISP5_DMA_FH_EN0);
+				writel(readl(isp->base + ISP5_DMA_FH_EN1) &
+				       ~ISP5_DMA_FH_CRZO_EN,
+				       isp->base + ISP5_DMA_FH_EN1);
+			}
+		}
+	}
+	writel(v, isp->base + ISP5_CTL_DMA_EN);
+
+	/*
+	 * Disable the FBC blocks.  The Android snapshot has them in queue
+	 * mode (FBC_MODE=1, FBC_CNT=1): the hardware only advances WCNT up to
+	 * RCNT, so it completes exactly one frame and then drops every
+	 * following one (WCNT stops at RCNT=0x33, no more *_DONE).  The
+	 * vendor HAL replenishes the count per frame through its
+	 * "STT_FBC_CNT" CQ path (CAM_A+0x64); we run in direct mode and
+	 * re-arm the base address from the IRQ handler instead, so clearing
+	 * FBC_EN makes the DMA write every SOF again.  RRZO (0x0e08) is in
+	 * the same queue mode; with FBC_EN left set the RRZO output is an
+	 * undecodable compressed stream.
+	 */
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		if (!mtk_isp5_port_arm_at_start(&isp->ports[i]) ||
+		    !isp->ports[i].fbc_reg)
+			continue;
+		if (isp->ports[i].id == MTK_ISP5_PORT_AFO &&
+		    (mtk_isp5_afo_mode & AFO_MODE_KEEP_FBC))
+			continue;
+		if (isp->ports[i].id == MTK_ISP5_PORT_CRZO)
+			mtk_isp5_crzo_fbc_disable(isp, &isp->ports[i]);
+		else
+			writel(0, isp->base + isp->ports[i].fbc_reg);
+	}
+
+	/* The rear AF block table is already in the replay.  With afo_relay=1
+	 * the AFO DMA stays armed on its drop buffer for the whole pipeline
+	 * lifetime, so keep AF_STAT enabled whenever AFO is armed; enabling
+	 * the DMA without AF_STAT raises an AFO DMA error that disturbs AAO. */
+	v = readl(isp->base + ISP5_CTL_EN2);
+	if (isp->rear_stream && isp->ports[MTK_ISP5_PORT_AFO].registered &&
+	    mtk_isp5_port_arm_at_start(&isp->ports[MTK_ISP5_PORT_AFO]))
+		v |= ISP5_CTL_EN2_AF_STAT;
+	else
+		v &= ~ISP5_CTL_EN2_AF_STAT;
+	writel(v, isp->base + ISP5_CTL_EN2);
+
+	/*
+	 * RAW_INT2 is the DMA-done status/enable bank.  The Android snapshot
+	 * enables IMGO_DONE (bit 0) and RRZO_DONE (bit 2) only; YUVO_DONE
+	 * (bit 4) is masked there and the status bit is never latched, so
+	 * enable the done bit of every port we arm.
+	 */
+	v = readl(isp->base + ISP5_CTL_RAW_INT2_EN);
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		if (!isp->ports[i].registered ||
+		    (isp->ports[i].rear_only && !isp->rear_stream))
+			continue;
+		v |= isp->ports[i].done_bit;
+	}
+	writel(v, isp->base + ISP5_CTL_RAW_INT2_EN);
+
+	/* Commit the shadow bank, then start the TG. */
+	if (!(mtk_isp5_afo_mode & AFO_MODE_NO_START_DB))
+		mtk_isp5_db_toggle(isp);
+	mtk_isp5_tg_start(isp);
+	/* From here on, runtime updates (buffer bases, dynamic ports) are
+	 * written directly to the active register view.  Leaving the global
+	 * shadow bank enabled makes outer writes invisible until another
+	 * toggle, which would disturb already-running ports. */
+	writel(readl(isp->base + ISP5_CTL_MISC) & ~ISP5_CTL_MISC_DB_EN,
+	       isp->base + ISP5_CTL_MISC);
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		struct mtk_isp5_port *p = &isp->ports[i];
+
+		if (p->registered) {
+			p->prearm_ready = p->streaming;
+			p->skip_frame = false;
+		}
+	}
+
+	/* Clear latched CSI-2 error status, then snapshot the rx counter. */
+	writel(0xffffffff, isp->seninf + mtk_isp5_seninf_off(isp) +
+	       MTK_ISP5_SENINF_CSI2_IRQ_ST);
+	isp->csi2_irq_start = mtk_isp5_seninf_read(isp,
+						   MTK_ISP5_SENINF_CSI2_IRQ_ST);
+	isp->csi2_pkt_start = mtk_isp5_seninf_read(isp,
+						   MTK_ISP5_SENINF_CSI2_PKT_CNT);
+}
+
+static void mtk_isp5_mon_work(struct work_struct *work)
+{
+	struct mtk_isp5 *isp = container_of(work, struct mtk_isp5, mon.work);
+
+	if (!isp->streaming)
+		return;
+	dev_info(isp->dev,
+		 "mon: pkt=%08x csi2irq=%08x tg_sz=%08x tg_inter=%08x | csi2en=%08x csi2ctl=%08x mux0=%08x/%08x irq=%08x sz=%08x top=%08x cam=%08x\n",
+		 mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_PKT_CNT),
+		 mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_IRQ_ST),
+		 readl(isp->base + ISP5_TG_FRMSIZE_ST),
+		 readl(isp->base + ISP5_TG_INTER_ST),
+		 mtk_isp5_seninf_read(isp, 0x0a00),
+		 mtk_isp5_seninf_read(isp, 0x0210),
+		 readl(isp->seninf + 0x0d00),
+		 readl(isp->seninf + 0x0d04),
+		 mtk_isp5_seninf_read(isp, 0x0d18),
+		 mtk_isp5_seninf_read(isp, 0x0d30),
+		 readl(isp->seninf + 0x0010),
+		 readl(isp->seninf + 0x0404));
+	if (isp->streaming && mtk_isp5_mon_enable)
+		schedule_delayed_work(&isp->mon, msecs_to_jiffies(250));
+}
+
+static void mtk_isp5_hw_stop(struct mtk_isp5 *isp)
+{
+	u32 v;
+	int i;
+
+	mtk_isp5_tg_stop(isp, true);
+
+	writel(0, isp->base + ISP5_CTL_DMA_EN);
+	writel(0, isp->base + ISP5_CTL_DMA2_EN);
+	v = readl(isp->base + ISP5_CTL_EN2) & ~ISP5_CTL_EN2_AF_STAT;
+	writel(v, isp->base + ISP5_CTL_EN2);
+	v = readl(isp->base + ISP5_CTL_EN) & ~ISP5_CTL_CRZO_EN;
+	writel(v, isp->base + ISP5_CTL_EN);
+	writel(0, isp->base + ISP5_DMA_FH_EN1);
+	v = readl(isp->base + ISP5_DMA_FH_EN0) &
+	    ~(ISP5_DMA_FH_CRZO_EN | ISP5_DMA_FH_AFO_EN |
+	      ISP5_DMA_FH_IMGO_EN);
+	writel(v, isp->base + ISP5_DMA_FH_EN0);
+	v = readl(isp->base + ISP5_CRZO_HEADER_TAG9) & ~BIT(0);
+	writel(v, isp->base + ISP5_CRZO_HEADER_TAG9);
+
+	/* Let outstanding LARB16 transactions drain before gating clocks. */
+	for (i = 0; i < 200; i++) {
+		if (!readl(isp->larb16 + LARB_BUSY))
+			break;
+		usleep_range(100, 200);
+	}
+	if (i == 200)
+		dev_warn(isp->dev, "larb16 still busy after DMA disarm\n");
+
+	/*
+	 * Stop the front CSI-2 receiver and its SENINF mux explicitly.  The
+	 * clocks are gated right after this and the replay at the next start
+	 * only rewrites configuration registers, so leaving the receiver
+	 * enabled across the stop leaves its packet state machine wedged and
+	 * the occasional restart comes up with CSI-2 frame-sync errors
+	 * (ERR_FRAME_SYNC / no FE_RECEIVE -> the TG never sees a frame end).
+	 */
+	writel(0, isp->seninf + mtk_isp5_seninf_off(isp) +
+	       MTK_ISP5_SENINF_CSI2_EN);
+	writel(0, isp->seninf + 0x0d00);		/* SENINF mux 0 CTRL_0 */
+	v = readl(isp->seninf + 0x0410);
+	writel(v & ~BIT(0), isp->seninf + 0x0410);
+
+	dev_info(isp->dev,
+		 "csi2: irq=%08x pkt=%u delta=%u (start irq=%08x)\n",
+		 mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_IRQ_ST),
+		 mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_PKT_CNT),
+		 mtk_isp5_seninf_read(isp, MTK_ISP5_SENINF_CSI2_PKT_CNT) -
+		 isp->csi2_pkt_start,
+		 isp->csi2_irq_start);
+}
+
+/* ---------------------------------------------------------------------- */
+/* IRQ                                                                    */
+/* ---------------------------------------------------------------------- */
+
+/*
+ * The raw interrupt status registers are read-to-clear on this hardware
+ * (the vendor ISR also only reads them).  There are six status banks
+ * 0x10 apart; all of them must be read or a stale event in an unread bank
+ * keeps the level-triggered IRQ asserted ("nobody cared" -> IRQ disabled).
+ * IMGO_DONE (RAW_INT2 bit 0) fires when the frame in the active buffer has
+ * landed.
+ */
+static void mtk_isp5_clear_irq_status(struct mtk_isp5 *isp)
+{
+	int i;
+
+	for (i = 0; i < ISP5_INT_BANKS; i++)
+		readl(isp->base + ISP5_INT_BANK(i));
+}
+
+struct mtk_isp5_done {
+	struct mtk_isp5_port *port;
+	struct mtk_isp5_buffer *done;
+	struct mtk_isp5_buffer *next;
+	dma_addr_t addr;
+};
+
+/*
+ * Arm the hardware base for the frame after the one currently in flight.
+ * The caller has verified that this port is streaming and prearm_ready.
+ * buflock serializes the decision with buf_queue()'s late-arm path and with
+ * port_rotate(); holding it across the few MMIO writes prevents two writers
+ * from racing to different addresses for the same frame.
+ */
+static void mtk_isp5_port_prearm_next(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *next;
+	dma_addr_t addr;
+	unsigned long flags;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	if (!port->streaming || !port->prearm_ready) {
+		spin_unlock_irqrestore(&isp->buflock, flags);
+		return;
+	}
+	next = list_first_entry_or_null(&port->buffers,
+					struct mtk_isp5_buffer, list);
+	port->armed_next = next;
+	port->armed_valid = true;
+	addr = next ? vb2_dma_contig_plane_dma_addr(&next->vbuf.vb2_buf, 0) :
+		      port->drop_dma;
+	if (!(port->id == MTK_ISP5_PORT_CRZO &&
+	      (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_BASE_UPD)))
+		mtk_isp5_port_set_base(port, addr);
+	spin_unlock_irqrestore(&isp->buflock, flags);
+	port->n_prearm++;
+	if (mtk_isp5_debug && port->n_prearm <= 24)
+		dev_info(isp->dev,
+			 "prearm %s #%u active=%d next=%d addr=0x%08x base=0x%08x\n",
+			 port->name, port->n_prearm,
+			 port->active ? port->active->vbuf.vb2_buf.index : -1,
+			 next ? next->vbuf.vb2_buf.index : -1,
+			 lower_32_bits(addr),
+			 readl(isp->base + port->base_reg));
+}
+
+/*
+ * Rotate one DMA port to its next buffer and update the hardware base.
+ * This runs in hard IRQ context before any printk or vb2 wakeups so the
+ * next frame sees the new address even with the short MT6853 frame gap.
+ */
+static bool mtk_isp5_port_rotate(struct mtk_isp5_port *port,
+				 struct mtk_isp5_done *entry)
+{
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *done, *next;
+	dma_addr_t addr;
+	unsigned long flags;
+	bool used_prearm = false;
+
+	if (!port->streaming)
+		return false;
+
+	if (port->skip_frame) {
+		/*
+		 * TG grabbed a partial frame (TG_GBERR): the DMA wrote
+		 * nothing into the active buffer.  Keep that buffer armed for
+		 * the next frame instead of handing up zeros.
+		 */
+		spin_lock_irqsave(&isp->buflock, flags);
+		port->armed_next = NULL;
+		port->armed_valid = false;
+		spin_unlock_irqrestore(&isp->buflock, flags);
+		port->skip_frame = false;
+		port->n_skip++;
+		mtk_isp5_port_set_base(port, mtk_isp5_port_dma(port));
+		return false;
+	}
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	done = port->active;
+	if (mtk_isp5_prearm && port->armed_valid) {
+		next = port->armed_next;
+		port->armed_next = NULL;
+		port->armed_valid = false;
+		used_prearm = true;
+	} else {
+		next = list_first_entry_or_null(&port->buffers,
+						struct mtk_isp5_buffer, list);
+	}
+	if (next)
+		list_del(&next->list);
+	port->active = next;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	addr = next ? vb2_dma_contig_plane_dma_addr(&next->vbuf.vb2_buf, 0) :
+		      port->drop_dma;
+	if (!used_prearm &&
+	    !(port->id == MTK_ISP5_PORT_CRZO &&
+	      (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_BASE_UPD)))
+		mtk_isp5_port_set_base(port, addr);
+
+	if (mtk_isp5_debug && port->n_done <= 24)
+		dev_info(isp->dev,
+			 "rotate %s #%u done=%d next=%d prearm=%d addr=0x%08x base=0x%08x\n",
+			 port->name, port->n_done,
+			 done ? done->vbuf.vb2_buf.index : -1,
+			 next ? next->vbuf.vb2_buf.index : -1, used_prearm,
+			 lower_32_bits(addr),
+			 readl(isp->base + port->base_reg));
+
+	if (!next)
+		port->n_starve++;
+
+	entry->port = port;
+	entry->done = done;
+	entry->next = next;
+	entry->addr = addr;
+	return true;
+}
+
+static void mtk_isp5_port_copy_afo(struct mtk_isp5_done *entry)
+{
+	struct mtk_isp5_port *port = entry->port;
+
+	if (port->id != MTK_ISP5_PORT_AFO || !entry->done ||
+	    !mtk_isp5_afo_relay || !port->drop_buf)
+		return;
+
+	{
+		void *dst = vb2_plane_vaddr(&entry->done->vbuf.vb2_buf, 0);
+
+		if (dst)
+			memcpy(dst, port->drop_buf, port->pix.sizeimage);
+	}
+}
+
+static void mtk_isp5_port_deliver(struct mtk_isp5_done *entry)
+{
+	struct mtk_isp5_port *port = entry->port;
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *done = entry->done;
+	struct mtk_isp5_buffer *next = entry->next;
+	dma_addr_t addr = entry->addr;
+
+	if (port->id == MTK_ISP5_PORT_CRZO && mtk_isp5_debug &&
+	    port->n_done < 20)
+		dev_info(isp->dev,
+			 "crzo done #%u done_idx=%d next_idx=%d next=0x%08x base o=0x%08x i=0x%08x sec o=0x%08x i=0x%08x fh o=0x%08x err=0x%08x\n",
+			 port->n_done, done ? done->vbuf.vb2_buf.index : -1,
+			 next ? next->vbuf.vb2_buf.index : -1, lower_32_bits(addr),
+			 readl(isp->base + port->base_reg),
+			 readl(isp->inner + port->base_reg),
+			 readl(isp->base + port->sec_reg),
+			 readl(isp->inner + port->sec_reg),
+			 readl(isp->base + port->fh_reg),
+			 readl(isp->base + ISP5_CRZO_ERR_STAT));
+
+	if (port->id == MTK_ISP5_PORT_CRZO && mtk_isp5_debug &&
+	    port->n_done < 8 && port->fh_buf) {
+		u32 *fh = port->fh_buf;
+
+		dev_info(isp->dev,
+			 "crzo fh #%u: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			 port->n_done, fh[0], fh[1], fh[2], fh[3],
+			 fh[4], fh[5], fh[6], fh[7]);
+	}
+
+	if (port->id == MTK_ISP5_PORT_AFO && mtk_isp5_afo_dbg &&
+	    port->n_done < 32)
+		dev_info(isp->dev,
+			 "afo rotate #%u done_idx=%d next_idx=%d next_dma=0x%08llx\n",
+			 port->n_done, done ? done->vbuf.vb2_buf.index : -1,
+			 next ? next->vbuf.vb2_buf.index : -1,
+			 (unsigned long long)addr);
+
+	if (done) {
+		struct vb2_v4l2_buffer *vbuf = &done->vbuf;
+
+		port->n_delivered++;
+		vbuf->vb2_buf.planes[0].bytesused = port->pix.sizeimage;
+		vbuf->vb2_buf.timestamp = ktime_get_ns();
+		vbuf->sequence = port->sequence++;
+		vbuf->field = V4L2_FIELD_NONE;
+		vb2_buffer_done(&vbuf->vb2_buf, VB2_BUF_STATE_DONE);
+	}
+}
+
+static void mtk_isp5_irq_debug(struct mtk_isp5 *isp, const u32 *st)
+{
+	if (!mtk_isp5_debug || isp->dbg_irqs >= 64)
+		return;
+
+	dev_info(isp->dev,
+		 "irq st: %x %x %x %x %x %x fbc1 o=%x i=%x fbc2 o=%x i=%x base o=%x i=%x\n",
+		 st[0], st[1], st[2], st[3], st[4], st[5],
+		 readl(isp->base + ISP5_FBC_IMGO_CTL1),
+		 readl(isp->inner + ISP5_FBC_IMGO_CTL1),
+		 readl(isp->base + ISP5_FBC_IMGO_CTL2),
+		 readl(isp->inner + ISP5_FBC_IMGO_CTL2),
+		 readl(isp->base + ISP5_IMGO_BASE_ADDR),
+		 readl(isp->inner + ISP5_IMGO_BASE_ADDR));
+	isp->dbg_irqs++;
+}
+
+static irqreturn_t mtk_isp5_irq(int irq, void *data)
+{
+	struct mtk_isp5 *isp = data;
+	struct mtk_isp5_done entries[MTK_ISP5_PORT_COUNT];
+	struct mtk_isp5_port *commit_port = NULL;
+	u32 st[ISP5_INT_BANKS];
+	u32 frame_events;
+	u32 any = 0;
+	bool complete_wait = false;
+	bool afo_vs_rotate;
+	unsigned long flags;
+	int ndone = 0;
+	int i;
+
+	for (i = 0; i < ISP5_INT_BANKS; i++) {
+		st[i] = readl(isp->base + ISP5_INT_BANK(i));
+		any |= st[i];
+	}
+
+	if (!any)
+		return IRQ_NONE;
+
+	if (!isp->streaming && mtk_isp5_debug && isp->dbg_irqs < 64) {
+		dev_info(isp->dev,
+			 "irq st: %x %x %x %x %x %x fbc1 o=%x i=%x fbc2 o=%x i=%x base o=%x i=%x\n",
+			 st[0], st[1], st[2], st[3], st[4], st[5],
+			 readl(isp->base + ISP5_FBC_IMGO_CTL1),
+			 readl(isp->inner + ISP5_FBC_IMGO_CTL1),
+			 readl(isp->base + ISP5_FBC_IMGO_CTL2),
+			 readl(isp->inner + ISP5_FBC_IMGO_CTL2),
+			 readl(isp->base + ISP5_IMGO_BASE_ADDR),
+			 readl(isp->inner + ISP5_IMGO_BASE_ADDR));
+		isp->dbg_irqs++;
+	}
+
+	if (st[0] & ISP5_INT_ERR_MASK)
+		dev_err_ratelimited(isp->dev,
+				    "isp error status 0x%08x (TG_FRM 0x%08x)\n",
+				    st[0],
+				    readl(isp->base + ISP5_TG_FRMSIZE_ST));
+	if (mtk_isp5_debug && (st[0] & ISP5_INT_DMA_ERR)) {
+		dev_info(isp->dev,
+			 "dma err: IMGO=0x%08x RRZO=0x%08x AAO=0x%08x CRZO=0x%08x AFO=0x%08x\n",
+			 readl(isp->base + ISP5_IMGO_ERR_STAT),
+			 readl(isp->base + ISP5_RRZO_ERR_STAT),
+			 readl(isp->base + ISP5_AAO_ERR_STAT),
+			 readl(isp->base + ISP5_CRZO_ERR_STAT),
+			 readl(isp->base + ISP5_AFO_ERR_STAT));
+		dev_info(isp->dev,
+			 "afo state: base o=0x%08x i=0x%08x sec o=0x%08x i=0x%08x fh o=0x%08x i=0x%08x xs=0x%x ys=0x%x str=0x%x\n",
+			 readl(isp->base + ISP5_AFO_BASE_ADDR),
+			 readl(isp->inner + ISP5_AFO_BASE_ADDR),
+			 readl(isp->base + ISP5_AFO_SEC_BASE_ADDR),
+			 readl(isp->inner + ISP5_AFO_SEC_BASE_ADDR),
+			 readl(isp->base + ISP5_AFO_FH_BASE_ADDR),
+			 readl(isp->inner + ISP5_AFO_FH_BASE_ADDR),
+			 readl(isp->base + ISP5_AFO_XSIZE),
+			 readl(isp->base + ISP5_AFO_YSIZE),
+			 readl(isp->base + ISP5_AFO_STRIDE));
+		dev_info(isp->dev,
+			 "port state: EN2=0x%08x DMA_EN=0x%08x INT2_EN=0x%08x MISC=0x%08x FBC_AFO=0x%08x CRZO base o=0x%08x i=0x%08x sec o=0x%08x i=0x%08x fh o=0x%08x i=0x%08x fbc1=0x%08x fbc2=0x%08x\n",
+			 readl(isp->base + ISP5_CTL_EN2),
+			 readl(isp->base + ISP5_CTL_DMA_EN),
+			 readl(isp->base + ISP5_CTL_RAW_INT2_EN),
+			 readl(isp->base + ISP5_CTL_MISC),
+			 readl(isp->base + ISP5_FBC_AFO_CTL1),
+			 readl(isp->base + ISP5_CRZO_BASE_ADDR),
+			 readl(isp->inner + ISP5_CRZO_BASE_ADDR),
+			 readl(isp->base + ISP5_PORT_SEC_BASE(ISP5_CRZO_BASE_ADDR)),
+			 readl(isp->inner + ISP5_PORT_SEC_BASE(ISP5_CRZO_BASE_ADDR)),
+			 readl(isp->base + ISP5_PORT_FH_BASE(ISP5_CRZO_BASE_ADDR)),
+			 readl(isp->inner + ISP5_PORT_FH_BASE(ISP5_CRZO_BASE_ADDR)),
+			 readl(isp->base + ISP5_FBC_CRZO_CTL1),
+			 readl(isp->base + ISP5_FBC_CRZO_CTL2));
+	}
+
+	if (!isp->streaming)
+		return IRQ_HANDLED;
+
+	if (st[0] & BIT(0))
+		isp->ports[MTK_ISP5_PORT_IMGO].n_vs++;
+
+	if (st[0] & ISP5_INT_TG_GBERR)
+		for (i = 0; i < MTK_ISP5_PORT_COUNT; i++)
+			isp->ports[i].skip_frame = true;
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++)
+		if (isp->ports[i].registered &&
+		    !isp->ports[i].sync_on_imgo_done &&
+		    (st[1] & isp->ports[i].done_bit)) {
+			isp->ports[i].n_done++;
+			if (mtk_isp5_port_rotate(&isp->ports[i],
+						 &entries[ndone]))
+				ndone++;
+		}
+
+	/*
+	 * MT6853 AFO DMA writes complete statistics rows, but RAW_INT2 bit10
+	 * never latches in this direct-mode configuration (observed with the
+	 * snapshot FBC queue mode and with FBC disabled).  IMGO_DONE is the
+	 * last DMA completion of the P1 frame, so use it to hand the armed AFO
+	 * buffer to userspace and re-arm the next one.
+	 */
+	afo_vs_rotate = !!(mtk_isp5_afo_mode &
+			   (AFO_MODE_ROTATE_VS0 | AFO_MODE_ROTATE_VS1));
+	if (isp->ports[MTK_ISP5_PORT_AFO].registered &&
+	    isp->ports[MTK_ISP5_PORT_AFO].streaming) {
+		bool rotate = false;
+
+		if (afo_vs_rotate) {
+			if ((mtk_isp5_afo_mode & AFO_MODE_ROTATE_VS0) &&
+			    (st[0] & BIT(0)))
+				rotate = true;
+			if ((mtk_isp5_afo_mode & AFO_MODE_ROTATE_VS1) &&
+			    (st[0] & BIT(1)))
+				rotate = true;
+		} else if (st[1] &
+			   isp->ports[MTK_ISP5_PORT_IMGO].done_bit) {
+			rotate = true;
+		}
+		if (rotate) {
+			isp->ports[MTK_ISP5_PORT_AFO].n_done++;
+			if (mtk_isp5_port_rotate(
+				    &isp->ports[MTK_ISP5_PORT_AFO],
+				    &entries[ndone]))
+				ndone++;
+		}
+	}
+
+	/*
+	 * The current frame has just started and the hardware has already
+	 * latched its active base.  Point every running DMA port at the
+	 * buffer for the next frame now, instead of waiting for the port's
+	 * DONE interrupt which can land just tens of microseconds before
+	 * the next SOF.
+	 */
+	if (mtk_isp5_prearm && (st[0] & MTK_ISP5_PREARM_EVENT)) {
+		u32 prearm_mask = 0;
+
+		for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+			struct mtk_isp5_port *p = &isp->ports[i];
+
+			if (!p->registered || !p->streaming ||
+			    p->sync_on_imgo_done || !p->prearm_ready ||
+			    p->skip_frame)
+				continue;
+			prearm_mask |= BIT(i);
+		}
+		if (prearm_mask) {
+			for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+				if (prearm_mask & BIT(i))
+					mtk_isp5_port_prearm_next(
+						&isp->ports[i]);
+			}
+		}
+	}
+
+	frame_events = st[1];
+	if (st[0] & BIT(0))
+		frame_events |= MTK_ISP5_FRAME_WAIT_VS;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	if (isp->frame_wait_mask) {
+		isp->frame_wait_mask &= ~frame_events;
+		if (!isp->frame_wait_mask) {
+			commit_port = isp->attach_port;
+			isp->attach_port = NULL;
+			complete_wait = true;
+		}
+	}
+	spin_unlock_irqrestore(&isp->buflock, flags);
+	if (commit_port)
+		mtk_isp5_port_dynamic_commit(commit_port);
+	if (complete_wait)
+		complete(&isp->frame_done);
+
+	for (i = 0; i < ndone; i++)
+		mtk_isp5_port_copy_afo(&entries[i]);
+	for (i = 0; i < ndone; i++)
+		mtk_isp5_port_deliver(&entries[i]);
+
+	mtk_isp5_irq_debug(isp, st);
+
+	if (mtk_isp5_afo_dbg &&
+	    isp->ports[MTK_ISP5_PORT_AFO].streaming &&
+	    (st[1] & isp->ports[MTK_ISP5_PORT_AFO].done_bit) &&
+	    isp->ports[MTK_ISP5_PORT_AFO].n_done < 16)
+		dev_info(isp->dev, "afo done bit10 observed st0=0x%x st1=0x%x n_done=%u\n",
+			 st[0], st[1],
+			 isp->ports[MTK_ISP5_PORT_AFO].n_done);
+
+	return IRQ_HANDLED;
+}
+
+/* ---------------------------------------------------------------------- */
+/* vb2                                                                    */
+/* ---------------------------------------------------------------------- */
+
+static int mtk_isp5_queue_setup(struct vb2_queue *q,
+				unsigned int *num_buffers,
+				unsigned int *num_planes,
+				unsigned int sizes[],
+				struct device *alloc_devs[])
+{
+	struct mtk_isp5_port *port = vb2_get_drv_priv(q);
+
+	if (*num_planes) {
+		if (*num_planes != 1 || sizes[0] < port->pix.sizeimage)
+			return -EINVAL;
+		return 0;
+	}
+
+	*num_planes = 1;
+	sizes[0] = port->pix.sizeimage;
+	alloc_devs[0] = port->isp->dev;
+
+	return 0;
+}
+
+static int mtk_isp5_buf_prepare(struct vb2_buffer *vb)
+{
+	struct mtk_isp5_port *port = vb2_get_drv_priv(vb->vb2_queue);
+
+	if (vb2_plane_size(vb, 0) < port->pix.sizeimage)
+		return -EINVAL;
+
+	vb2_set_plane_payload(vb, 0, port->pix.sizeimage);
+
+	return 0;
+}
+
+static void mtk_isp5_buf_queue(struct vb2_buffer *vb)
+{
+	struct mtk_isp5_port *port = vb2_get_drv_priv(vb->vb2_queue);
+	struct mtk_isp5_buffer *buf =
+		container_of(vb, struct mtk_isp5_buffer, vbuf.vb2_buf);
+	unsigned long flags;
+
+	spin_lock_irqsave(&port->isp->buflock, flags);
+	list_add_tail(&buf->list, &port->buffers);
+	if (mtk_isp5_prearm && port->streaming && port->prearm_ready &&
+	    port->armed_valid && !port->armed_next) {
+		port->armed_next = buf;
+		if (!(port->id == MTK_ISP5_PORT_CRZO &&
+		      (mtk_isp5_crzo_mode & CRZO_MODE_SKIP_BASE_UPD)))
+			mtk_isp5_port_set_base(
+				port,
+				vb2_dma_contig_plane_dma_addr(&buf->vbuf.vb2_buf,
+							      0));
+	}
+	spin_unlock_irqrestore(&port->isp->buflock, flags);
+
+	if (mtk_isp5_debug)
+		dev_info(port->isp->dev, "%s: qbuf idx=%u dma=0x%08llx\n",
+			 port->name, vb->index,
+			 (unsigned long long)
+			 vb2_dma_contig_plane_dma_addr(vb, 0));
+}
+
+static void mtk_isp5_return_buffers(struct mtk_isp5_port *port,
+				    enum vb2_buffer_state state)
+{
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *buf, *tmp;
+	unsigned long flags;
+	LIST_HEAD(done);
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	if (port->active) {
+		list_add_tail(&port->active->list, &done);
+		port->active = NULL;
+	}
+	port->armed_next = NULL;
+	port->armed_valid = false;
+	port->prearm_ready = false;
+	list_for_each_entry_safe(buf, tmp, &port->buffers, list) {
+		list_del(&buf->list);
+		list_add_tail(&buf->list, &done);
+	}
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	list_for_each_entry_safe(buf, tmp, &done, list) {
+		list_del(&buf->list);
+		vb2_buffer_done(&buf->vbuf.vb2_buf, state);
+	}
+}
+
+static int mtk_isp5_alloc_drop(struct mtk_isp5_port *port)
+{
+	size_t size = port->pix.sizeimage;
+
+	if (port->drop_buf && port->drop_size == size)
+		return 0;
+	if (port->drop_buf) {
+		dma_free_coherent(port->isp->dev, port->drop_size,
+				  port->drop_buf, port->drop_dma);
+		port->drop_buf = NULL;
+		port->drop_size = 0;
+	}
+	port->drop_buf = dma_alloc_coherent(port->isp->dev, size,
+					    &port->drop_dma, GFP_KERNEL);
+	if (!port->drop_buf)
+		return -ENOMEM;
+	port->drop_size = size;
+	return 0;
+}
+
+static int mtk_isp5_alloc_fh(struct mtk_isp5_port *port)
+{
+	struct device *dev = port->isp->dev;
+
+	if (port->fh_buf)
+		return 0;
+	port->fh_size = MTK_ISP5_CRZO_HEADER_SIZE;
+	port->fh_buf = dma_alloc_coherent(dev, port->fh_size,
+					  &port->fh_dma, GFP_KERNEL);
+	if (!port->fh_buf) {
+		port->fh_size = 0;
+		return -ENOMEM;
+	}
+	memset(port->fh_buf, 0, port->fh_size);
+	return 0;
+}
+
+static void mtk_isp5_free_dma_buffers(struct mtk_isp5 *isp)
+{
+	int i;
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		struct mtk_isp5_port *port = &isp->ports[i];
+
+		if (port->drop_buf) {
+			dma_free_coherent(isp->dev, port->drop_size,
+					  port->drop_buf, port->drop_dma);
+			port->drop_buf = NULL;
+			port->drop_size = 0;
+		}
+		if (port->fh_buf) {
+			dma_free_coherent(isp->dev, port->fh_size,
+					  port->fh_buf, port->fh_dma);
+			port->fh_buf = NULL;
+			port->fh_size = 0;
+		}
+	}
+}
+
+/* Take the first queued buffer for a port (or none -> drop buffer). */
+static void mtk_isp5_port_take_first(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *first;
+	unsigned long flags;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	first = list_first_entry_or_null(&port->buffers,
+					 struct mtk_isp5_buffer, list);
+	if (first)
+		list_del(&first->list);
+	port->active = first;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	port->prearm_ready = false;
+	port->armed_next = NULL;
+	port->armed_valid = false;
+	port->skip_frame = false;
+	port->sequence = 0;
+	port->n_prearm = 0;
+}
+
+static int mtk_isp5_wait_frame_events(struct mtk_isp5 *isp,
+				      struct mtk_isp5_port *attach_port,
+				      u32 wait_mask)
+{
+	unsigned long flags;
+	int ret;
+
+	if (!wait_mask)
+		wait_mask = MTK_ISP5_FRAME_WAIT_VS;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	reinit_completion(&isp->frame_done);
+	isp->attach_port = attach_port;
+	isp->frame_wait_mask = wait_mask;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	ret = wait_for_completion_timeout(&isp->frame_done,
+					  msecs_to_jiffies(
+						  MTK_ISP5_FRAME_SYNC_TIMEOUT_MS));
+	if (ret)
+		return 0;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	if (isp->attach_port == attach_port && isp->frame_wait_mask) {
+		isp->attach_port = NULL;
+		isp->frame_wait_mask = 0;
+		ret = -ETIMEDOUT;
+	} else {
+		ret = 0;
+	}
+	spin_unlock_irqrestore(&isp->buflock, flags);
+	return ret;
+}
+
+static int mtk_isp5_attach_always_armed(struct mtk_isp5_port *port)
+{
+	struct mtk_isp5 *isp = port->isp;
+	struct mtk_isp5_buffer *first, *next;
+	dma_addr_t next_addr;
+	unsigned long flags;
+	u32 wait_mask = 0;
+	int ret, i;
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		struct mtk_isp5_port *p = &isp->ports[i];
+
+		if (p != port && p->streaming && !p->sync_on_imgo_done)
+			wait_mask |= p->done_bit;
+	}
+	if (isp->ports[MTK_ISP5_PORT_AFO].streaming &&
+	    port->id != MTK_ISP5_PORT_IMGO)
+		wait_mask |= isp->ports[MTK_ISP5_PORT_IMGO].done_bit;
+
+	ret = mtk_isp5_wait_frame_events(isp, NULL, wait_mask);
+	if (ret) {
+		dev_warn(isp->dev, "dynamic %s attach frame-sync timeout\n",
+			 port->name);
+		goto err_return;
+	}
+
+	/*
+	 * The port has been running on its drop buffer.  Reconfigure its
+	 * geometry only after a frame boundary, then arm the first real
+	 * buffer while the port is still marked non-streaming so an old
+	 * DONE cannot rotate an unwritten buffer.
+	 */
+	mtk_isp5_port_dynamic_prepare(port);
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	first = list_first_entry_or_null(&port->buffers,
+					 struct mtk_isp5_buffer, list);
+	if (first)
+		list_del(&first->list);
+	port->active = first;
+	port->streaming = false;
+	port->prearm_ready = false;
+	port->armed_next = NULL;
+	port->armed_valid = false;
+	port->skip_frame = false;
+	port->sequence = 0;
+	port->n_prearm = 0;
+	mtk_isp5_port_set_base(port, first ?
+		vb2_dma_contig_plane_dma_addr(&first->vbuf.vb2_buf, 0) :
+		port->drop_dma);
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	/* Wait for VS so the hardware has latched the first real buffer. */
+	ret = mtk_isp5_wait_frame_events(isp, NULL, MTK_ISP5_FRAME_WAIT_VS);
+	if (ret) {
+		dev_warn(isp->dev, "dynamic %s attach VS-sync timeout\n",
+			 port->name);
+		spin_lock_irqsave(&isp->buflock, flags);
+		port->streaming = false;
+		port->prearm_ready = false;
+		port->armed_next = NULL;
+		port->armed_valid = false;
+		port->skip_frame = false;
+		mtk_isp5_port_set_base(port, port->drop_dma);
+		spin_unlock_irqrestore(&isp->buflock, flags);
+		if (mtk_isp5_wait_frame_events(isp, NULL,
+					       MTK_ISP5_FRAME_WAIT_VS))
+			dev_warn(isp->dev, "dynamic %s park sync timeout\n",
+				 port->name);
+		goto err_return;
+	}
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	next = list_first_entry_or_null(&port->buffers,
+					struct mtk_isp5_buffer, list);
+	port->armed_next = next;
+	port->armed_valid = true;
+	next_addr = next ?
+		vb2_dma_contig_plane_dma_addr(&next->vbuf.vb2_buf, 0) :
+		port->drop_dma;
+	mtk_isp5_port_set_base(port, next_addr);
+	port->prearm_ready = true;
+	port->streaming = true;
+	port->n_prearm++;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+	mtk_isp5_port_dynamic_commit(port);
+	return 0;
+
+err_return:
+	spin_lock_irqsave(&isp->buflock, flags);
+	port->streaming = false;
+	port->prearm_ready = false;
+	port->armed_next = NULL;
+	port->armed_valid = false;
+	port->skip_frame = false;
+	mtk_isp5_port_set_base(port, port->drop_dma);
+	spin_unlock_irqrestore(&isp->buflock, flags);
+	mtk_isp5_return_buffers(port, VB2_BUF_STATE_QUEUED);
+	return ret;
+}
+
+static int mtk_isp5_start_streaming(struct vb2_queue *q, unsigned int count)
+{
+	struct mtk_isp5_port *port = vb2_get_drv_priv(q);
+	struct mtk_isp5 *isp = port->isp;
+	struct v4l2_subdev_state *sd_state;
+	struct v4l2_subdev_format fmt = {
+		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+		.pad = 0,
+	};
+	unsigned long flags;
+	bool rear;
+	int ret;
+
+	rear = mtk_isp5_profile_is_rear(isp, port);
+	if (port->rear_only && !isp->streaming && !rear) {
+		mtk_isp5_return_buffers(port, VB2_BUF_STATE_QUEUED);
+		return -EINVAL;
+	}
+
+	/*
+	 * The other node already runs the pipeline: just give this port its
+	 * first buffer and let it stream.
+	 */
+	if (isp->streaming) {
+		if (port->rear_only && !isp->rear_stream) {
+			mtk_isp5_return_buffers(port, VB2_BUF_STATE_QUEUED);
+			return -EINVAL;
+		}
+		if (port->id == MTK_ISP5_PORT_CRZO)
+			mtk_isp5_crzo_update_pix(port, isp->rear_stream);
+		if (mtk_isp5_port_always_armed(port)) {
+			ret = mtk_isp5_attach_always_armed(port);
+			if (ret)
+				return ret;
+		} else {
+			u32 wait_mask = 0;
+			int i;
+
+			mtk_isp5_port_take_first(port);
+			mtk_isp5_port_dynamic_prepare(port);
+			mtk_isp5_port_set_base(port, mtk_isp5_port_dma(port));
+			for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+				struct mtk_isp5_port *p = &isp->ports[i];
+
+				if (p != port && p->streaming &&
+				    !p->sync_on_imgo_done)
+					wait_mask |= p->done_bit;
+			}
+			if (isp->ports[MTK_ISP5_PORT_AFO].streaming &&
+			    port->id != MTK_ISP5_PORT_IMGO)
+				wait_mask |= isp->ports[MTK_ISP5_PORT_IMGO].done_bit;
+			ret = mtk_isp5_wait_frame_events(isp, port, wait_mask);
+			if (ret) {
+				dev_warn(isp->dev,
+					 "dynamic %s attach frame-sync timeout\n",
+					 port->name);
+				spin_lock_irqsave(&isp->buflock, flags);
+				port->streaming = false;
+				port->prearm_ready = false;
+				port->armed_next = NULL;
+				port->armed_valid = false;
+				port->skip_frame = false;
+				mtk_isp5_port_set_base(port, port->drop_dma);
+				spin_unlock_irqrestore(&isp->buflock, flags);
+				mtk_isp5_return_buffers(port,
+							VB2_BUF_STATE_QUEUED);
+				return ret;
+			}
+		}
+		if (mtk_isp5_debug)
+			dev_info(isp->dev,
+				 "%s attach: active=%s dma=0x%08llx base=0x%08x sec=0x%08x fh=0x%08x CTL_EN2=0x%08x DMA_EN=0x%08x INT2_EN=0x%08x inner base=0x%08x EN2=0x%08x DMA_EN=0x%08x\n",
+				 port->name, port->active ? "yes" : "no",
+				 (unsigned long long)mtk_isp5_port_dma(port),
+				 readl(isp->base + port->base_reg),
+				 readl(isp->base + port->sec_reg),
+				 readl(isp->base + port->fh_reg),
+				 readl(isp->base + ISP5_CTL_EN2),
+				 readl(isp->base + ISP5_CTL_DMA_EN),
+				 readl(isp->base + ISP5_CTL_RAW_INT2_EN),
+				 readl(isp->inner + port->base_reg),
+				 readl(isp->inner + ISP5_CTL_EN2),
+				 readl(isp->inner + ISP5_CTL_DMA_EN));
+		return 0;
+	}
+
+	/*
+	 * The primary capture format selects the sensor profile: the RGGB
+	 * formats are the front IMX355 (seninf3), the BGGR formats the rear
+	 * OV16A10 (seninf5).  Both share the CAM_A pipeline but not the
+	 * SENINF/PHY state, so only one of them can stream at a time.
+	 */
+	isp->rear_stream = rear;
+	if (isp->ports[MTK_ISP5_PORT_CRZO].registered)
+		mtk_isp5_crzo_update_pix(&isp->ports[MTK_ISP5_PORT_CRZO],
+					 isp->rear_stream);
+	if (port->rear_only && !isp->rear_stream) {
+		ret = -EINVAL;
+		goto err_buffers;
+	}
+	isp->sensor = isp->rear_stream ? isp->rear_sensor : isp->front_sensor;
+	/*
+	 * Each sensor snapshot carries its own WB gains: switch the
+	 * controls when the profile changes (front R 0x47a / B 0x2ed,
+	 * rear R 0x433 / B 0x376).  User adjustments persist while the
+	 * same profile keeps streaming.
+	 */
+	if (isp->wb_profile != (int)isp->rear_stream) {
+		if (isp->wb_r)
+			v4l2_ctrl_s_ctrl(isp->wb_r, isp->rear_stream ?
+					 ISP5_WB_R_REAR_DEFAULT : ISP5_WB_R_DEFAULT);
+		if (isp->wb_b)
+			v4l2_ctrl_s_ctrl(isp->wb_b, isp->rear_stream ?
+					 ISP5_WB_B_REAR_DEFAULT : ISP5_WB_B_DEFAULT);
+		isp->wb_profile = isp->rear_stream;
+	}
+	if (!isp->sensor) {
+		dev_err(isp->dev, "no %s sensor bound\n",
+			isp->rear_stream ? "rear" : "front");
+		ret = -ENODEV;
+		goto err_buffers;
+	}
+
+	ret = pm_runtime_resume_and_get(isp->dev);
+	if (ret)
+		goto err_buffers;
+
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(isp->clks), isp->clks);
+	if (ret)
+		goto err_pm;
+
+	/* Sensor: 3264x1840 RGGB10 (front) / 4608x2992 BGGR10 (rear), then
+	 * start streaming.  Never pass the RRZO output size to the sensor. */
+	fmt.format.width = isp->rear_stream ? MTK_ISP5_REAR_SENSOR_WIDTH :
+					     MTK_ISP5_DEF_WIDTH;
+	fmt.format.height = isp->rear_stream ? MTK_ISP5_REAR_SENSOR_HEIGHT :
+					      MTK_ISP5_DEF_HEIGHT;
+	fmt.format.code = isp->rear_stream ? MEDIA_BUS_FMT_SBGGR10_1X10
+					   : MEDIA_BUS_FMT_SRGGB10_1X10;
+	sd_state = v4l2_subdev_lock_and_get_active_state(isp->sensor);
+	ret = v4l2_subdev_call(isp->sensor, pad, set_fmt, sd_state, &fmt);
+	v4l2_subdev_unlock_state(sd_state);
+	if (ret) {
+		dev_err(isp->dev, "failed to set sensor format: %d\n", ret);
+		goto err_clk;
+	}
+	dev_info(isp->dev, "sensor format %ux%u code 0x%x\n",
+		 fmt.format.width, fmt.format.height, fmt.format.code);
+
+	mtk_isp5_port_take_first(port);
+	port->streaming = true;
+
+	isp->streaming = true;
+	isp->dbg_irqs = 0;
+	for (int i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		isp->ports[i].n_vs = 0;
+		isp->ports[i].n_done = 0;
+		isp->ports[i].n_delivered = 0;
+		isp->ports[i].n_skip = 0;
+		isp->ports[i].n_starve = 0;
+	}
+
+	mtk_isp5_camsys_halt(isp);
+	mtk_isp5_hw_start(isp);
+
+	/* Drop any status latched while the pipeline was set up, then arm
+	 * the interrupt line (the replay table enables the raw IRQ masks). */
+	mtk_isp5_clear_irq_status(isp);
+	enable_irq(isp->irq);
+
+	/*
+	 * Start the sensor only after the TG is running.  Enabling the TG
+	 * while the sensor is already outputting a frame makes it grab a
+	 * partial frame: TG_GBERR (RAW_INT bit 5) fires and that first
+	 * buffer stays all zero (IMGO_DONE is still raised).  With the TG
+	 * armed first it locks to the sensor's first vsync instead.
+	 */
+	dev_info(isp->dev, "sensor rpm before s_stream: %s usage=%d\n",
+		 pm_runtime_status_suspended(isp->sensor->dev) ? "suspended" : "active",
+		 atomic_read(&isp->sensor->dev->power.usage_count));
+	ret = v4l2_subdev_call(isp->sensor, video, s_stream, 1);
+	if (ret) {
+		dev_err(isp->dev, "failed to start sensor: %d\n", ret);
+		goto err_stream;
+	}
+
+	if (mtk_isp5_debug)
+		mtk_isp5_dump(isp, "start");
+
+	if (mtk_isp5_mon_enable)
+		schedule_delayed_work(&isp->mon, msecs_to_jiffies(250));
+
+	dev_info(isp->dev, "%s: streaming %ux%u (stride %u) dma=0x%08llx\n",
+		 port->name, port->pix.width, port->pix.height,
+		 port->pix.bytesperline,
+		 (unsigned long long)mtk_isp5_port_dma(port));
+	return 0;
+
+err_stream:
+	port->streaming = false;
+	port->prearm_ready = false;
+	isp->streaming = false;
+	disable_irq(isp->irq);
+	mtk_isp5_hw_stop(isp);
+	mtk_isp5_clear_irq_status(isp);
+err_clk:
+	clk_bulk_disable_unprepare(ARRAY_SIZE(isp->clks), isp->clks);
+err_pm:
+	pm_runtime_put(isp->dev);
+err_buffers:
+	mtk_isp5_return_buffers(port, VB2_BUF_STATE_QUEUED);
+	return ret;
+}
+
+static bool mtk_isp5_any_port_streaming(struct mtk_isp5 *isp)
+{
+	int i;
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++)
+		if (isp->ports[i].streaming)
+			return true;
+	return false;
+}
+
+static void mtk_isp5_stop_streaming(struct vb2_queue *q)
+{
+	struct mtk_isp5_port *port = vb2_get_drv_priv(q);
+	struct mtk_isp5 *isp = port->isp;
+	unsigned long flags;
+	int i;
+
+	spin_lock_irqsave(&isp->buflock, flags);
+	port->streaming = false;
+	spin_unlock_irqrestore(&isp->buflock, flags);
+
+	if (isp->streaming && mtk_isp5_any_port_streaming(isp)) {
+		/*
+		 * The other nodes keep the pipeline running.  Park this port
+		 * on its drop buffer and wait for one VS boundary *after* the
+		 * base write: the frame already in flight finishes before VS,
+		 * and the next frame latches the drop buffer.  Only then may
+		 * the active/armed vb2 buffers be returned to userspace.
+		 * CRZO/AFO are additionally gated off after that boundary;
+		 * always-armed ports stay enabled on their drop buffers.
+		 */
+		spin_lock_irqsave(&isp->buflock, flags);
+		port->prearm_ready = false;
+		port->armed_next = NULL;
+		port->armed_valid = false;
+		port->skip_frame = false;
+		mtk_isp5_port_set_base(port, port->drop_dma);
+		spin_unlock_irqrestore(&isp->buflock, flags);
+		if (mtk_isp5_wait_frame_events(isp, NULL,
+					       MTK_ISP5_FRAME_WAIT_VS))
+			dev_warn(isp->dev, "%s stop frame-sync timeout\n",
+				 port->name);
+		{
+			u32 drain_mask = 0;
+
+			if (port->id == MTK_ISP5_PORT_CRZO)
+				drain_mask = port->done_bit;
+			else if (port->id == MTK_ISP5_PORT_AFO)
+				drain_mask =
+					isp->ports[MTK_ISP5_PORT_IMGO].done_bit;
+			if (drain_mask && mtk_isp5_wait_frame_events(
+					    isp, NULL, drain_mask))
+				dev_warn(isp->dev,
+					 "%s stop drain-sync timeout\n",
+					 port->name);
+		}
+		mtk_isp5_port_dynamic_disable(port);
+		mtk_isp5_return_buffers(port, VB2_BUF_STATE_ERROR);
+		return;
+	}
+
+	dev_info(isp->dev, "sensor rpm at stop: %s usage=%d\n",
+		 pm_runtime_status_suspended(isp->sensor->dev) ? "suspended" : "active",
+		 atomic_read(&isp->sensor->dev->power.usage_count));
+	isp->streaming = false;
+	cancel_delayed_work_sync(&isp->mon);
+	disable_irq(isp->irq);
+	if (isp->sensor)
+		v4l2_subdev_call(isp->sensor, video, s_stream, 0);
+
+	mtk_isp5_hw_stop(isp);
+	mtk_isp5_clear_irq_status(isp);
+
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		struct mtk_isp5_port *p = &isp->ports[i];
+
+		if (!p->registered)
+			continue;
+		dev_info(isp->dev,
+			 "stop stats: %s vs=%u done=%u delivered=%u skip=%u starve=%u\n",
+			 p->name, p->n_vs, p->n_done, p->n_delivered,
+			 p->n_skip, p->n_starve);
+	}
+
+	if (mtk_isp5_debug)
+		mtk_isp5_dump(isp, "stop");
+
+	mtk_isp5_return_buffers(port, VB2_BUF_STATE_ERROR);
+
+	clk_bulk_disable_unprepare(ARRAY_SIZE(isp->clks), isp->clks);
+	pm_runtime_put(isp->dev);
+}
+
+static const struct vb2_ops mtk_isp5_vb2_ops = {
+	.queue_setup	= mtk_isp5_queue_setup,
+	.buf_prepare	= mtk_isp5_buf_prepare,
+	.buf_queue	= mtk_isp5_buf_queue,
+	.start_streaming = mtk_isp5_start_streaming,
+	.stop_streaming	= mtk_isp5_stop_streaming,
+};
+
+/* ---------------------------------------------------------------------- */
+/* V4L2 ioctls                                                            */
+/* ---------------------------------------------------------------------- */
+
+static int mtk_isp5_querycap(struct file *file, void *fh,
+			     struct v4l2_capability *cap)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+
+	strscpy(cap->driver, MTK_ISP5_DRV_NAME, sizeof(cap->driver));
+	snprintf(cap->card, sizeof(cap->card), "MT6853 ISP5.0%s",
+		 port->id == MTK_ISP5_PORT_RRZO ? " RRZO" :
+		 port->id == MTK_ISP5_PORT_YUVO ? " YUVO" :
+		 port->id == MTK_ISP5_PORT_AAO ? " AAO" :
+		 port->id == MTK_ISP5_PORT_AFO ? " AFO" :
+		 port->id == MTK_ISP5_PORT_CRZO ? " CRZO" : "");
+	strscpy(cap->bus_info, "platform:mtk-isp5", sizeof(cap->bus_info));
+	cap->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
+			   V4L2_CAP_IO_MC;
+	cap->capabilities = cap->device_caps | V4L2_CAP_DEVICE_CAPS;
+
+	return 0;
+}
+
+static int mtk_isp5_enum_fmt(struct file *file, void *fh,
+			     struct v4l2_fmtdesc *f)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+
+	if (port->id == MTK_ISP5_PORT_IMGO) {
+		if (f->mbus_code) {
+			/* Both sensors feed the same IMGO node: answer with the
+			 * pixel format matching the subdev mbus code. */
+			if (f->index)
+				return -EINVAL;
+			if (f->mbus_code == MEDIA_BUS_FMT_SBGGR10_1X10)
+				f->pixelformat = mtk_isp5_imgo_fourcc(true);
+			else if (f->mbus_code == MEDIA_BUS_FMT_SRGGB10_1X10)
+				f->pixelformat = mtk_isp5_imgo_fourcc(false);
+			else
+				return -EINVAL;
+		} else {
+			if (f->index > 1)
+				return -EINVAL;
+			f->pixelformat = mtk_isp5_imgo_fourcc(f->index == 1);
+		}
+	} else if (port->id == MTK_ISP5_PORT_RRZO) {
+		if (f->mbus_code) {
+			if (f->index)
+				return -EINVAL;
+			if (f->mbus_code == MEDIA_BUS_FMT_SBGGR10_1X10)
+				f->pixelformat = V4L2_PIX_FMT_SBGGR10_FGBAYER10;
+			else if (f->mbus_code == MEDIA_BUS_FMT_SRGGB10_1X10)
+				f->pixelformat = V4L2_PIX_FMT_SRGGB10_FGBAYER10;
+			else
+				return -EINVAL;
+		} else {
+			if (f->index > 1)
+				return -EINVAL;
+			f->pixelformat = f->index ?
+				V4L2_PIX_FMT_SBGGR10_FGBAYER10 :
+				V4L2_PIX_FMT_SRGGB10_FGBAYER10;
+		}
+		} else {
+			if (f->index)
+				return -EINVAL;
+			if (f->mbus_code &&
+			    f->mbus_code != MEDIA_BUS_FMT_SRGGB10_1X10 &&
+			    f->mbus_code != MEDIA_BUS_FMT_SBGGR10_1X10)
+				return -EINVAL;
+			f->pixelformat = port->pix.pixelformat;
+		}
+	f->flags = 0;
+	/* Driver-private fourccs need a description or v4l_enum_fmt() WARNs. */
+	if (port->id == MTK_ISP5_PORT_AAO)
+		strscpy(f->description, "AAO 3A statistics",
+			sizeof(f->description));
+	else if (port->id == MTK_ISP5_PORT_AFO)
+		strscpy(f->description, "AFO AF statistics",
+			sizeof(f->description));
+	else if (port->id == MTK_ISP5_PORT_CRZO)
+		strscpy(f->description, "CRZO YUYV 4:2:2",
+			sizeof(f->description));
+	else if (f->pixelformat == V4L2_PIX_FMT_SBGGR10_FGBAYER10)
+		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp Bayer BGGR",
+			sizeof(f->description));
+	else if (f->pixelformat == V4L2_PIX_FMT_SRGGB10_FGBAYER10)
+		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp Bayer RGGB",
+			sizeof(f->description));
+	return 0;
+}
+
+static int mtk_isp5_enum_framesizes(struct file *file, void *fh,
+				    struct v4l2_frmsizeenum *fsize)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+	unsigned int width = port->width;
+	unsigned int height = port->height;
+	unsigned int stride;
+
+	if (port->id == MTK_ISP5_PORT_IMGO) {
+		/* Both sensor profiles share the IMGO node; accept either
+		 * Bayer-order fourcc (RG10 front / BG10 rear). */
+		if (fsize->pixel_format != mtk_isp5_imgo_fourcc(false) &&
+		    fsize->pixel_format != mtk_isp5_imgo_fourcc(true))
+			return -EINVAL;
+	} else if (port->id == MTK_ISP5_PORT_RRZO) {
+		if (!mtk_isp5_rrzo_geometry(fsize->pixel_format, &width,
+					    &height, &stride))
+			return -EINVAL;
+	} else if (port->id == MTK_ISP5_PORT_CRZO) {
+		if (fsize->pixel_format != V4L2_PIX_FMT_YUYV)
+			return -EINVAL;
+		mtk_isp5_crzo_geometry(mtk_isp5_active_is_rear(port->isp, port),
+				       &width, &height, &stride);
+	} else if (fsize->pixel_format != port->pix.pixelformat) {
+		return -EINVAL;
+	}
+	if (fsize->index)
+		return -EINVAL;
+
+	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+	fsize->discrete.width = width;
+	fsize->discrete.height = height;
+	return 0;
+}
+
+static void mtk_isp5_fill_fmt(struct mtk_isp5_port *port,
+			      struct v4l2_pix_format *pix)
+{
+	struct mtk_isp5 *isp = port->isp;
+	u32 want = pix->pixelformat;
+	u32 fmt = port->pix.pixelformat;
+	unsigned int width = port->width;
+	unsigned int height = port->height;
+	unsigned int stride = port->bytesperline;
+
+	if (port->id == MTK_ISP5_PORT_IMGO) {
+		if (mtk_isp5_imgo_fourcc_supported(want))
+			fmt = want;
+		else if (!mtk_isp5_imgo_fourcc_supported(fmt))
+			fmt = mtk_isp5_imgo_fourcc(false);
+		stride = mtk_isp5_unpacked ? width * 2 : width * 10 / 8;
+	} else if (port->id == MTK_ISP5_PORT_RRZO) {
+		if (mtk_isp5_rrzo_geometry(want, &width, &height, &stride)) {
+			fmt = want;
+		} else if (!mtk_isp5_rrzo_geometry(fmt, &width, &height,
+						  &stride)) {
+			fmt = V4L2_PIX_FMT_SRGGB10_FGBAYER10;
+			mtk_isp5_rrzo_geometry(fmt, &width, &height, &stride);
+		}
+	} else if (port->id == MTK_ISP5_PORT_CRZO) {
+		fmt = V4L2_PIX_FMT_YUYV;
+		mtk_isp5_crzo_geometry(mtk_isp5_active_is_rear(isp, port),
+				       &width, &height, &stride);
+	}
+
+	pix->width = width;
+	pix->height = height;
+	pix->pixelformat = fmt;
+	pix->field = V4L2_FIELD_NONE;
+	pix->bytesperline = stride;
+	pix->sizeimage = stride * height +
+		(port->id == MTK_ISP5_PORT_CRZO && !port->fh_buf ?
+		 MTK_ISP5_CRZO_HEADER_SIZE : 0);
+	pix->colorspace = (fmt == V4L2_PIX_FMT_YUYV ||
+			   fmt == V4L2_PIX_FMT_UYVY) ?
+		V4L2_COLORSPACE_SRGB : V4L2_COLORSPACE_RAW;
+	pix->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
+	pix->quantization = V4L2_QUANTIZATION_DEFAULT;
+	pix->xfer_func = V4L2_XFER_FUNC_DEFAULT;
+}
+
+static int mtk_isp5_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+
+	f->fmt.pix = port->pix;
+	return 0;
+}
+
+static int mtk_isp5_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+
+	mtk_isp5_fill_fmt(port, &f->fmt.pix);
+	return 0;
+}
+
+static int mtk_isp5_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+	struct v4l2_pix_format old = port->pix;
+	int ret;
+
+	if (vb2_is_busy(&port->queue))
+		return -EBUSY;
+
+	/* IMGO/RRZO encode the sensor profile in the Bayer-order fourcc. */
+	mtk_isp5_fill_fmt(port, &f->fmt.pix);
+	port->pix = f->fmt.pix;
+
+	ret = mtk_isp5_alloc_drop(port);
+	if (ret) {
+		port->pix = old;
+		return ret;
+	}
+
+	return 0;
+}
+
+static int mtk_isp5_reqbufs(struct file *file, void *priv,
+			    struct v4l2_requestbuffers *req)
+{
+	if (req->memory == V4L2_MEMORY_MMAP)
+		req->flags |= V4L2_MEMORY_FLAG_NON_COHERENT;
+	return vb2_ioctl_reqbufs(file, priv, req);
+}
+
+static int mtk_isp5_create_bufs(struct file *file, void *priv,
+				struct v4l2_create_buffers *create)
+{
+	if (create->memory == V4L2_MEMORY_MMAP)
+		create->flags |= V4L2_MEMORY_FLAG_NON_COHERENT;
+	return vb2_ioctl_create_bufs(file, priv, create);
+}
+
+static const struct v4l2_ioctl_ops mtk_isp5_ioctl_ops = {
+	.vidioc_querycap	= mtk_isp5_querycap,
+	.vidioc_enum_fmt_vid_cap = mtk_isp5_enum_fmt,
+	.vidioc_enum_framesizes	= mtk_isp5_enum_framesizes,
+	.vidioc_g_fmt_vid_cap	= mtk_isp5_g_fmt,
+	.vidioc_try_fmt_vid_cap	= mtk_isp5_try_fmt,
+	.vidioc_s_fmt_vid_cap	= mtk_isp5_s_fmt,
+	.vidioc_reqbufs		= mtk_isp5_reqbufs,
+	.vidioc_querybuf	= vb2_ioctl_querybuf,
+	.vidioc_qbuf		= vb2_ioctl_qbuf,
+	.vidioc_expbuf		= vb2_ioctl_expbuf,
+	.vidioc_dqbuf		= vb2_ioctl_dqbuf,
+	.vidioc_create_bufs	= mtk_isp5_create_bufs,
+	.vidioc_prepare_buf	= vb2_ioctl_prepare_buf,
+	.vidioc_streamon	= vb2_ioctl_streamon,
+	.vidioc_streamoff	= vb2_ioctl_streamoff,
+};
+
+static const struct v4l2_file_operations mtk_isp5_fops = {
+	.owner		= THIS_MODULE,
+	.open		= v4l2_fh_open,
+	.release	= vb2_fop_release,
+	.poll		= vb2_fop_poll,
+	.mmap		= vb2_fop_mmap,
+	.unlocked_ioctl = video_ioctl2,
+};
+
+/* ---------------------------------------------------------------------- */
+/* async / probe                                                          */
+/* ---------------------------------------------------------------------- */
+
+static int mtk_isp5_notifier_bound(struct v4l2_async_notifier *notifier,
+				   struct v4l2_subdev *sd,
+				   struct v4l2_async_connection *asc)
+{
+	struct mtk_isp5 *isp =
+		container_of(notifier, struct mtk_isp5, notifier);
+	struct media_entity *sen = &sd->entity;
+	int ret;
+
+	if (sen->function != MEDIA_ENT_F_CAM_SENSOR) {
+		isp->sensor = sd;
+		dev_info(isp->dev, "bound subdev %s (function 0x%x)\n",
+			 sd->name, sen->function);
+		return 0;
+	}
+
+	/*
+	 * The sensor subdev is normally registered first by the CAMSV driver:
+	 * that v4l2_device owns the /dev/v4l-subdevN node and the CAMSV media
+	 * device owns the entity (the interface link to the subdev node lives
+	 * there too).  Userspace (libcamera simple pipeline) needs the sensor
+	 * entity *and* a subdev device-node interface in the same media graph
+	 * as the ISP5 capture node, and a media entity can only live in one
+	 * media device.  Re-register the subdev with the ISP5 v4l2_device:
+	 * v4l2_device_unregister_subdev() removes the entity and the old
+	 * subdev node from the CAMSV graph, v4l2_device_register_subdev() puts
+	 * the entity into the ISP5 graph, and
+	 * v4l2_device_register_subdev_nodes() creates a fresh subdev node with
+	 * its interface link inside the ISP5 media device.
+	 */
+	if (sd->v4l2_dev != &isp->v4l2_dev) {
+		if (sd->v4l2_dev) {
+			dev_info(isp->dev,
+				 "moving sensor %s from v4l2_dev %s to the ISP5 graph\n",
+				 sd->name, sd->v4l2_dev->name);
+			v4l2_device_unregister_subdev(sd);
+		}
+		/*
+		 * Pass sd->owner (not THIS_MODULE): the async core uses the
+		 * subdev's own owner when it (re)registers a subdev, and
+		 * storing our module pointer in sd->owner would dangle once
+		 * this module is unloaded.
+		 */
+		ret = __v4l2_device_register_subdev(&isp->v4l2_dev, sd,
+						    sd->owner);
+		if (ret) {
+			dev_err(isp->dev,
+				"failed to register sensor subdev %s: %d\n",
+				sd->name, ret);
+			return ret;
+		}
+	}
+
+	/*
+	 * Make sure the sensor has a /dev/v4l-subdevN node (and its interface
+	 * link) in the ISP5 media device, whichever notifier bound first.
+	 * This is a no-op once the node exists.
+	 */
+	ret = v4l2_device_register_subdev_nodes(&isp->v4l2_dev);
+	if (ret)
+		dev_warn(isp->dev, "failed to register subdev node: %d\n", ret);
+
+	/*
+	 * Link sensor pad 0 to the primary capture node so libcamera's BFS
+	 * from the sensor lands on IMGO by default, or on RRZO when the
+	 * module is loaded with rrzo_primary=1.
+	 */
+	{
+		struct mtk_isp5_port *primary = mtk_isp5_primary_port(isp);
+
+		ret = media_create_pad_link(sen, 0, &primary->vdev.entity, 0,
+					    MEDIA_LNK_FL_ENABLED);
+		if (ret)
+			dev_warn(isp->dev, "failed to link sensor to %s: %d\n",
+				 primary->name, ret);
+	}
+
+	if (strstr(sd->name, "ov16a10"))
+		isp->rear_sensor = sd;
+	else
+		isp->front_sensor = sd;
+	if (!isp->sensor)
+		isp->sensor = sd;
+	dev_info(isp->dev, "bound %s sensor %s\n",
+		 isp->rear_sensor == sd ? "rear" : "front", sd->name);
+	return 0;
+}
+
+static const struct v4l2_async_notifier_operations mtk_isp5_notifier_ops = {
+	.bound = mtk_isp5_notifier_bound,
+};
+
+static void __iomem *mtk_isp5_map_shared(struct platform_device *pdev,
+					 const char *name)
+{
+	struct resource *res;
+
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, name);
+	if (!res)
+		return ERR_PTR(-ENODEV);
+
+	return devm_ioremap(&pdev->dev, res->start, resource_size(res));
+}
+
+static const struct media_device_ops mtk_isp5_media_ops = {
+	.link_notify = v4l2_pipeline_link_notify,
+};
+
+static int mtk_isp5_register_port(struct mtk_isp5 *isp,
+				  struct mtk_isp5_port *port,
+				  unsigned int id, const char *name,
+				  u32 base_reg, u32 fbc_reg, u32 dma_en_bit,
+				  bool keep_geometry,
+				  unsigned int width, unsigned int height,
+				  unsigned int bytesperline, u32 fourcc)
+{
+	struct device *dev = isp->dev;
+	struct vb2_queue *q = &port->queue;
+	int ret;
+
+	port->isp = isp;
+	port->id = id;
+	port->name = name;
+	port->base_reg = base_reg;
+	port->fbc_reg = fbc_reg;
+	port->sec_reg = ISP5_PORT_SEC_BASE(base_reg);
+	port->fh_reg = ISP5_PORT_FH_BASE(base_reg);
+	port->fh_zero = false;
+	port->dma_en_bit = dma_en_bit;
+	port->done_bit = dma_en_bit;	/* RAW_INT2 bit == DMA_EN bit */
+	port->keep_geometry = keep_geometry;
+	port->width = width;
+	port->height = height;
+	port->bytesperline = bytesperline;
+
+	port->pix.width = width;
+	port->pix.height = height;
+	port->pix.pixelformat = fourcc;
+	port->pix.field = V4L2_FIELD_NONE;
+	port->pix.bytesperline = bytesperline;
+	port->pix.sizeimage = bytesperline * height;
+	port->pix.colorspace = (fourcc == V4L2_PIX_FMT_YUYV ||
+				fourcc == V4L2_PIX_FMT_UYVY) ?
+		V4L2_COLORSPACE_SRGB : V4L2_COLORSPACE_RAW;
+
+	if (id == MTK_ISP5_PORT_CRZO) {
+		if (mtk_isp5_crzo_fh_sep) {
+			ret = mtk_isp5_alloc_fh(port);
+			if (ret)
+				return dev_err_probe(dev, ret,
+						     "%s: FH buffer alloc\n",
+						     name);
+		}
+		if (!port->fh_buf)
+			port->pix.sizeimage += MTK_ISP5_CRZO_HEADER_SIZE;
+	}
+
+	ret = mtk_isp5_alloc_drop(port);
+	if (ret)
+		return dev_err_probe(dev, ret, "%s: drop buffer alloc\n", name);
+
+	q->drv_priv = port;
+	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+	q->io_modes = VB2_MMAP | VB2_DMABUF;
+	q->allow_cache_hints = 1;
+	q->dev = dev;
+	q->ops = &mtk_isp5_vb2_ops;
+	q->mem_ops = &vb2_dma_contig_memops;
+	q->buf_struct_size = sizeof(struct mtk_isp5_buffer);
+	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC;
+	q->lock = &isp->lock;
+	q->min_queued_buffers = 1;
+	ret = vb2_queue_init(q);
+	if (ret)
+		return dev_err_probe(dev, ret, "%s: vb2_queue_init\n", name);
+
+	port->pad.flags = MEDIA_PAD_FL_SINK;
+	ret = media_entity_pads_init(&port->vdev.entity, 1, &port->pad);
+	if (ret)
+		return dev_err_probe(dev, ret, "%s: pads init\n", name);
+
+	strscpy(port->vdev.name, name, sizeof(port->vdev.name));
+	port->vdev.v4l2_dev = &isp->v4l2_dev;
+	port->vdev.fops = &mtk_isp5_fops;
+	port->vdev.ioctl_ops = &mtk_isp5_ioctl_ops;
+	port->vdev.lock = &isp->lock;
+	port->vdev.vfl_dir = VFL_DIR_RX;
+	port->vdev.release = video_device_release_empty;
+	port->vdev.device_caps = V4L2_CAP_VIDEO_CAPTURE |
+				 V4L2_CAP_STREAMING | V4L2_CAP_IO_MC;
+	port->vdev.queue = q;
+	video_set_drvdata(&port->vdev, port);
+
+	ret = video_register_device(&port->vdev, VFL_TYPE_VIDEO, -1);
+	if (ret)
+		return dev_err_probe(dev, ret, "%s: video_register_device\n",
+				     name);
+
+	port->registered = true;
+	dev_info(dev, "MT6853 ISP5.0 %s registered (/dev/video%d, %ux%u stride %u)\n",
+		 name, port->vdev.num, width, height, bytesperline);
+	return 0;
+}
+
+static int mtk_isp5_probe(struct platform_device *pdev)
+{
+	static const struct clk_bulk_data clks[] = {
+		{ .id = "larb13" },
+		{ .id = "cam" },
+		{ .id = "camtg" },
+		{ .id = "seninf" },
+		{ .id = "gals" },
+		{ .id = "raw_larbx" },
+		{ .id = "raw_cam" },
+		{ .id = "raw_camtg" },
+	};
+	struct device *dev = &pdev->dev;
+	struct device_node *ep, *camsys_np;
+	struct mtk_isp5 *isp;
+	struct v4l2_async_connection *asc;
+	int neps = 0;
+	int ret, i;
+
+	isp = devm_kzalloc(dev, sizeof(*isp), GFP_KERNEL);
+	if (!isp)
+		return -ENOMEM;
+
+	isp->dev = dev;
+	isp->base = devm_platform_ioremap_resource_byname(pdev, "cam");
+	if (IS_ERR(isp->base))
+		return dev_err_probe(dev, PTR_ERR(isp->base),
+				     "failed to map ISP registers\n");
+	isp->inner = isp->base + MTK_ISP5_INNER_OFFSET;
+	/*
+	 * SENINF, CSI-2 PHY and the SMI LARBs are shared with the CAMSV
+	 * driver, which has already claimed those memory regions: map them
+	 * without requesting the region exclusively.
+	 */
+	isp->seninf = mtk_isp5_map_shared(pdev, "seninf");
+	if (IS_ERR(isp->seninf))
+		return dev_err_probe(dev, PTR_ERR(isp->seninf),
+				     "failed to map seninf registers\n");
+	isp->phy = mtk_isp5_map_shared(pdev, "csi-phy");
+	if (IS_ERR(isp->phy))
+		return dev_err_probe(dev, PTR_ERR(isp->phy),
+				     "failed to map csi-phy registers\n");
+	isp->larb13 = mtk_isp5_map_shared(pdev, "larb13");
+	if (IS_ERR(isp->larb13))
+		return dev_err_probe(dev, PTR_ERR(isp->larb13),
+				     "failed to map larb13 registers\n");
+	isp->larb16 = mtk_isp5_map_shared(pdev, "larb16");
+	if (IS_ERR(isp->larb16))
+		return dev_err_probe(dev, PTR_ERR(isp->larb16),
+				     "failed to map larb16 registers\n");
+
+	camsys_np = of_parse_phandle(dev->of_node, "mediatek,camsys", 0);
+	if (camsys_np) {
+		isp->camsys = syscon_node_to_regmap(camsys_np);
+		of_node_put(camsys_np);
+		if (IS_ERR(isp->camsys))
+			return dev_err_probe(dev, PTR_ERR(isp->camsys),
+					     "failed to get camsys regmap\n");
+	}
+
+	memcpy(isp->clks, clks, sizeof(clks));
+	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(isp->clks), isp->clks);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to get clocks\n");
+
+	isp->irq = platform_get_irq(pdev, 0);
+	if (isp->irq < 0)
+		return isp->irq;
+
+	ret = devm_request_irq(dev, isp->irq, mtk_isp5_irq, IRQF_NO_AUTOEN,
+			       dev_name(dev), isp);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to request irq\n");
+
+	mutex_init(&isp->lock);
+	isp->wb_profile = -1;
+	spin_lock_init(&isp->buflock);
+	init_completion(&isp->frame_done);
+	INIT_DELAYED_WORK(&isp->mon, mtk_isp5_mon_work);
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++)
+		INIT_LIST_HEAD(&isp->ports[i].buffers);
+
+	platform_set_drvdata(pdev, isp);
+
+	/*
+	 * The node lists CAM plus the matching CAM_RAWA/B domain.  The
+	 * sibling ISP/ISP2 domains are ImgSys1/ImgSys2 (DIP/WPE), not
+	 * ISP5 CAM_A/B; attaching them here leaves ImgSys clocks off and
+	 * makes scpsys time out on their bus-protect ACK when powering
+	 * down.  genpd skips its automatic attach for devices with more
+	 * than one power-domain, so the driver attaches the valid pair
+	 * itself through PM-runtime device links.
+	 */
+	ret = devm_pm_domain_attach_list(dev, NULL, &isp->pds);
+	if (ret < 0)
+		return dev_err_probe(dev, ret, "failed to attach power domains\n");
+	dev_info(dev, "attached %d power domains\n", ret);
+
+	/*
+	 * Do not fake the device as active here: pm_runtime_set_active()
+	 * only flips the software state, it does not power the genpd.  If
+	 * the CAM power domains happen to be off (e.g. after the module was
+	 * reloaded once the domains had been suspended) the probe register
+	 * reads return 0 and later hw_start() cannot bring CAM_A out of
+	 * reset.  Leave the device suspended so the first
+	 * pm_runtime_resume_and_get() really calls the power domain.
+	 */
+	ret = devm_pm_runtime_enable(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to enable runtime PM\n");
+
+	/*
+	 * A node with an OF-graph endpoint gets the V4L2 capture device and
+	 * the sensor notifier; CAM_B (no sensor port yet) only proves the
+	 * power/clock plumbing.
+	 */
+	ep = of_graph_get_endpoint_by_regs(dev->of_node, 0, 0);
+	if (ep) {
+		of_node_put(ep);
+		isp->has_port = true;
+	}
+
+	if (isp->has_port) {
+		/*
+		 * Allocate capture buffers from the camera CMA pool (cam0_cma,
+		 * 256 MiB) shared with the CAMSV driver.  Four 3264x1840
+		 * 16-bit buffers plus the drop buffers need ~70 MiB, which
+		 * the global CMA area cannot serve reliably.  Prefer an
+		 * explicit memory-region on this node and fall back to the
+		 * CAMSV node's pool until the DT carries one.
+		 */
+		ret = of_reserved_mem_device_init(dev);
+		if (ret == -ENODEV) {
+			struct device_node *camsv_np;
+
+			camsv_np = of_find_compatible_node(NULL, NULL,
+							   "mediatek,mt6853-camsv");
+			if (camsv_np) {
+				ret = of_reserved_mem_device_init_by_idx(dev,
+									 camsv_np,
+									 0);
+				of_node_put(camsv_np);
+			}
+		}
+		if (ret && ret != -ENODEV)
+			dev_warn(dev, "camera CMA pool init failed: %d\n", ret);
+
+		isp->mdev.dev = dev;
+		isp->mdev.ops = &mtk_isp5_media_ops;
+		strscpy(isp->mdev.model, "MT6853 ISP5.0", sizeof(isp->mdev.model));
+		media_device_init(&isp->mdev);
+		ret = media_device_register(&isp->mdev);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "failed to register media device\n");
+
+		isp->v4l2_dev.mdev = &isp->mdev;
+		ret = v4l2_device_register(dev, &isp->v4l2_dev);
+		if (ret)
+			goto err_media;
+
+		ret = mtk_isp5_ctrls_init(isp);
+		if (ret) {
+			dev_err(dev, "failed to init V4L2 controls: %d\n", ret);
+			goto err_v4l2;
+		}
+
+		ret = mtk_isp5_register_port(isp,
+					     &isp->ports[MTK_ISP5_PORT_IMGO],
+					     MTK_ISP5_PORT_IMGO,
+					     MTK_ISP5_DRV_NAME,
+					     ISP5_IMGO_BASE_ADDR,
+					     ISP5_FBC_IMGO_CTL1,
+					     ISP5_DMA_IMGO_EN, false,
+					     MTK_ISP5_DEF_WIDTH,
+					     MTK_ISP5_DEF_HEIGHT,
+					     mtk_isp5_unpacked ?
+						MTK_ISP5_DEF_WIDTH * 2 :
+						MTK_ISP5_DEF_WIDTH * 10 / 8,
+					     mtk_isp5_unpacked ?
+						V4L2_PIX_FMT_SRGGB10 :
+						V4L2_PIX_FMT_SRGGB10P);
+		if (ret)
+			goto err_v4l2;
+		ret = mtk_isp5_register_port(isp,
+					     &isp->ports[MTK_ISP5_PORT_RRZO],
+					     MTK_ISP5_PORT_RRZO,
+					     "mtk-isp5-rrzo",
+					     ISP5_RRZO_BASE_ADDR,
+					     ISP5_FBC_RRZO_CTL1,
+					     ISP5_DMA_RRZO_EN, true,
+					     MTK_ISP5_RRZO_FRONT_WIDTH,
+					     MTK_ISP5_RRZO_FRONT_HEIGHT,
+					     MTK_ISP5_RRZO_FRONT_STRIDE,
+					     V4L2_PIX_FMT_SRGGB10_FGBAYER10);
+		if (ret)
+			goto err_v4l2;
+		if (mtk_isp5_aao) {
+			ret = mtk_isp5_register_port(isp,
+						     &isp->ports[MTK_ISP5_PORT_AAO],
+						     MTK_ISP5_PORT_AAO,
+						     "mtk-isp5-aao",
+						     ISP5_AAO_BASE_ADDR,
+						     ISP5_FBC_AAO_CTL1,
+						     ISP5_DMA_AAO_EN, true,
+						     MTK_ISP5_AAO_WIDTH,
+						     MTK_ISP5_AAO_HEIGHT,
+						     MTK_ISP5_AAO_STRIDE,
+						     MTK_ISP5_AAO_FMT);
+			if (ret)
+				goto err_v4l2;
+			isp->ports[MTK_ISP5_PORT_AAO].sec_reg =
+				ISP5_AAO_SEC_BASE_ADDR;
+			isp->ports[MTK_ISP5_PORT_AAO].fh_reg =
+				ISP5_AAO_FH_BASE_ADDR;
+			isp->ports[MTK_ISP5_PORT_AAO].fh_zero = true;
+		}
+		if (mtk_isp5_afo) {
+			ret = mtk_isp5_register_port(isp,
+						     &isp->ports[MTK_ISP5_PORT_AFO],
+						     MTK_ISP5_PORT_AFO,
+						     "mtk-isp5-afo",
+						     ISP5_AFO_BASE_ADDR,
+						     ISP5_FBC_AFO_CTL1,
+						     ISP5_DMA_AFO_EN, true,
+						     MTK_ISP5_AFO_WIDTH,
+						     MTK_ISP5_AFO_HEIGHT,
+						     MTK_ISP5_AFO_STRIDE,
+						     MTK_ISP5_AFO_FMT);
+			if (ret)
+				goto err_v4l2;
+			isp->ports[MTK_ISP5_PORT_AFO].sec_reg =
+				ISP5_AFO_SEC_BASE_ADDR;
+			isp->ports[MTK_ISP5_PORT_AFO].fh_reg =
+				ISP5_AFO_FH_BASE_ADDR;
+			isp->ports[MTK_ISP5_PORT_AFO].fh_zero = true;
+			isp->ports[MTK_ISP5_PORT_AFO].rear_only = true;
+			isp->ports[MTK_ISP5_PORT_AFO].sync_on_imgo_done = true;
+		}
+		if (mtk_isp5_yuvo) {
+			ret = mtk_isp5_register_port(isp,
+						     &isp->ports[MTK_ISP5_PORT_YUVO],
+						     MTK_ISP5_PORT_YUVO,
+						     "mtk-isp5-yuvo",
+						     ISP5_YUVO_BASE_ADDR,
+						     ISP5_FBC_YUVO_CTL1,
+						     ISP5_DMA_YUVO_EN, false,
+						     MTK_ISP5_YUVO_WIDTH,
+						     MTK_ISP5_YUVO_HEIGHT,
+						     MTK_ISP5_YUVO_STRIDE,
+						     V4L2_PIX_FMT_UYVY);
+			if (ret)
+				goto err_v4l2;
+		}
+		if (mtk_isp5_crzo) {
+			ret = mtk_isp5_register_port(isp,
+						     &isp->ports[MTK_ISP5_PORT_CRZO],
+						     MTK_ISP5_PORT_CRZO,
+						     "mtk-isp5-crzo",
+						     ISP5_CRZO_BASE_ADDR,
+						     ISP5_FBC_CRZO_CTL1,
+						     ISP5_DMA_CRZO_EN, false,
+					     MTK_ISP5_CRZO_FRONT_WIDTH,
+					     MTK_ISP5_CRZO_HEIGHT,
+					     MTK_ISP5_CRZO_STRIDE,
+					     V4L2_PIX_FMT_YUYV);
+			if (ret)
+				goto err_v4l2;
+		}
+
+		v4l2_async_nf_init(&isp->notifier, &isp->v4l2_dev);
+		isp->notifier.ops = &mtk_isp5_notifier_ops;
+
+		{
+			struct device_node *prev = NULL;
+
+			while ((ep = of_graph_get_next_endpoint(dev->of_node,
+								prev))) {
+				neps++;
+				asc = v4l2_async_nf_add_fwnode_remote(
+					&isp->notifier, of_fwnode_handle(ep),
+					struct v4l2_async_connection);
+				prev = ep;
+				if (IS_ERR(asc)) {
+					ret = PTR_ERR(asc);
+					dev_err_probe(dev, ret,
+						      "failed to add async connection\n");
+					goto err_notifier;
+				}
+			}
+		}
+
+		ret = v4l2_async_nf_register(&isp->notifier);
+		if (ret) {
+			dev_err_probe(dev, ret,
+				      "failed to register async notifier\n");
+			goto err_notifier;
+		}
+
+		dev_info(dev,
+			 "MT6853 ISP5.0 capture registered (%d endpoint%s)\n",
+			 neps, neps == 1 ? "" : "s");
+	} else {
+		dev_info(dev, "no sensor endpoint; capture node not registered\n");
+	}
+
+	/* Bring the block up once to prove the clock/power-domain plumbing. */
+	ret = pm_runtime_resume_and_get(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to power up ISP\n");
+	ret = clk_bulk_prepare_enable(ARRAY_SIZE(isp->clks), isp->clks);
+	if (ret) {
+		pm_runtime_put(dev);
+		return dev_err_probe(dev, ret, "failed to enable clocks\n");
+	}
+	mtk_isp5_dump(isp, "probe");
+	clk_bulk_disable_unprepare(ARRAY_SIZE(isp->clks), isp->clks);
+	pm_runtime_put(dev);
+
+	if (isp->has_port)
+		mtk_isp5_diag_isp = isp;
+
+	dev_info(dev, "MT6853 ISP5.0 core registered (irq %d)\n", isp->irq);
+	return 0;
+
+err_notifier:
+	v4l2_async_nf_unregister(&isp->notifier);
+	v4l2_async_nf_cleanup(&isp->notifier);
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		if (video_is_registered(&isp->ports[i].vdev))
+			video_unregister_device(&isp->ports[i].vdev);
+	}
+err_v4l2:
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		if (isp->ports[i].vdev.entity.pads)
+			media_entity_cleanup(&isp->ports[i].vdev.entity);
+	}
+	v4l2_ctrl_handler_free(&isp->ctrl_handler);
+	v4l2_device_unregister(&isp->v4l2_dev);
+err_media:
+	media_device_unregister(&isp->mdev);
+	media_device_cleanup(&isp->mdev);
+	mtk_isp5_free_dma_buffers(isp);
+	return ret;
+}
+
+static void mtk_isp5_remove(struct platform_device *pdev)
+{
+	struct mtk_isp5 *isp = platform_get_drvdata(pdev);
+	int i;
+
+	if (!isp->has_port)
+		return;
+
+	v4l2_async_nf_unregister(&isp->notifier);
+	v4l2_async_nf_cleanup(&isp->notifier);
+	for (i = 0; i < MTK_ISP5_PORT_COUNT; i++) {
+		video_unregister_device(&isp->ports[i].vdev);
+		media_entity_cleanup(&isp->ports[i].vdev.entity);
+	}
+	v4l2_ctrl_handler_free(&isp->ctrl_handler);
+	v4l2_device_unregister(&isp->v4l2_dev);
+	media_device_unregister(&isp->mdev);
+	media_device_cleanup(&isp->mdev);
+	mtk_isp5_free_dma_buffers(isp);
+}
+
+static int mtk_isp5_diag_set(const char *val, const struct kernel_param *kp)
+{
+	struct mtk_isp5 *isp = mtk_isp5_diag_isp;
+	int act;
+
+	if (!isp)
+		return -ENODEV;
+	if (kstrtoint(val, 0, &act))
+		return -EIO;
+	if (!isp->streaming || !isp->sensor) {
+		dev_info(isp->dev, "diag rejected: streaming=%d sensor=%d\n",
+			 isp->streaming, !!isp->sensor);
+		return -EBUSY;
+	}
+	dev_info(isp->dev, "diag action %d\n", act);
+	switch (act) {
+	case 1:	/* sensor s_stream off/on */
+		v4l2_subdev_call(isp->sensor, video, s_stream, 0);
+		msleep(20);
+		v4l2_subdev_call(isp->sensor, video, s_stream, 1);
+		break;
+	case 2:	/* TG VF/CMOS toggle */
+		mtk_isp5_tg_stop(isp, false);
+		usleep_range(5000, 6000);
+		mtk_isp5_tg_start(isp);
+		break;
+	case 3:	/* replay SENINF + PHY + muxes */
+		mtk_isp5_replay_seninf(isp);
+		break;
+	case 4:	/* CAM_A soft reset */
+		mtk_isp5_sw_reset(isp);
+		break;
+	case 5:	/* full hw_start replay */
+		mtk_isp5_hw_start(isp);
+		break;
+	default:
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static const struct kernel_param_ops mtk_isp5_diag_ops = {
+	.set = mtk_isp5_diag_set,
+};
+module_param_cb(diag, &mtk_isp5_diag_ops, NULL, 0200);
+
+static const struct of_device_id mtk_isp5_of_match[] = {
+	{ .compatible = "mediatek,mt6853-isp5" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, mtk_isp5_of_match);
+
+static struct platform_driver mtk_isp5_driver = {
+	.probe = mtk_isp5_probe,
+	.remove = mtk_isp5_remove,
+	.driver = {
+		.name = MTK_ISP5_DRV_NAME,
+		.of_match_table = mtk_isp5_of_match,
+	},
+};
+module_platform_driver(mtk_isp5_driver);
+
+MODULE_DESCRIPTION("Mediatek MT6853 ISP5.0 camera ISP core driver");
+MODULE_LICENSE("GPL");

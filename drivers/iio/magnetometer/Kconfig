@@ -139,6 +139,16 @@ config MMC35240
 	  To compile this driver as a module, choose M here: the module
 	  will be called mmc35240.
 
+config MMC5603
+	tristate "MEMSIC MMC5603 3-axis magnetic sensor"
+	depends on I2C
+	help
+	  Say yes here to build support for the MEMSIC MMC5603 3-axis
+	  magnetic sensor.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called mmc5603.
+
 config MMC5633
 	tristate "MEMSIC MMC5633 3-axis magnetic sensor"
 	select REGMAP_I2C

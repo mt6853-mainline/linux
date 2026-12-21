@@ -129,8 +129,13 @@ struct imx355_clk_params {
 
 /*
  * The clock tree is in single PLL mode, so PREDIV_VT and MPY_IVT do nothing.
- * In 4 lane mode the MIPI rate is 360Mhz (720Mbit/s) and pixel rate is
- * 288MPix/s.
+ * In 4 lane mode the MIPI rate is 264MHz (528Mbit/s) and pixel rate is
+ * 211.2MPix/s: this is the vendor preview rate for the ISP5.0 front
+ * ("custom4", 3264x1840 at 30.0fps).  Earlier this driver ran 4-lane at
+ * 360MHz/720Mbit/s/288MPix/s, but the MTK CSI-2 PHY and resync settings
+ * (captured from the Android HAL at the vendor rate) are rate dependent:
+ * at 720Mbit/s every few stream starts lost CSI-2 frame sync (ECC errors,
+ * no FE_RECEIVE, TG stalled) - about 25% of starts, never at 528Mbit/s.
  * In 2 lane mode the MIPI rate is 444MHz (888Mbit/s) and pixel rate
  * 177.6MPix/s with a 24MHz clock, and 441.6MHz (883.2Mbit/s) and 176.6MPix/s
  * with a 19.2MHz clock.
@@ -139,13 +144,13 @@ static const struct imx355_clk_params imx355_clk_params[] = {
 	{
 		.ext_clk = 19200000,
 		.extclk_freq = 0x1333,
-		.pll_op_mpy = { 75, 92 },
+		.pll_op_mpy = { 55, 92 },
 		.pll_op_prediv = { 2, 2 }
 	},
 	{
 		.ext_clk = 24000000,
 		.extclk_freq = 0x1800,
-		.pll_op_mpy = { 60, 111 },
+		.pll_op_mpy = { 44, 111 },
 		.pll_op_prediv = { 2, 3 }
 	},
 };
@@ -269,6 +274,11 @@ static const struct cci_reg_sequence mode_3264x2448_regs[] = {
 	{ CCI_REG8(0x0701), 0x10 },
 };
 
+static const struct cci_reg_sequence mode_3264x1840_regs[] = {
+	{ CCI_REG8(0x0700), 0x00 },
+	{ CCI_REG8(0x0701), 0x10 },
+};
+
 static const struct cci_reg_sequence mode_3280x2464_regs[] = {
 	{ CCI_REG8(0x0700), 0x00 },
 	{ CCI_REG8(0x0701), 0x10 },
@@ -338,6 +348,21 @@ static const char * const imx355_test_pattern_menu[] = {
 };
 
 /* Mode configs */
+/*
+ * FLL values are scaled for the 211.2 Mpix/s (528 Mbit/s/lane) vendor
+ * 4-lane PLL rate; 3264x1840 keeps the vendor custom4 frame length (1916
+ * lines -> 30.0 fps) instead of the 40.9 fps the old 288 Mpix/s rate gave.
+ * Modes whose scaled FLL would fall below height + IMX355_VBLANK_MIN are
+ * clamped to that legal minimum: the lower pixel rate cannot sustain the
+ * old frame rate, and leaving FLL below the frame height makes the control
+ * handler fail probe with -ERANGE when all modes are exposed.
+ *
+ * The 720p modes default to 30 fps (FLL 3831, 33 ms frame time) instead of
+ * the vendor 120 fps setting.  With the software ISP the 120 fps default
+ * caps exposure at 8.3 ms, forcing maximum analogue gain and producing very
+ * noisy images indoors.  30 fps gives 4x longer exposure budget and also
+ * cuts CPU load, while remaining a normal viewfinder/preview rate.
+ */
 static const struct imx355_mode supported_modes[] = {
 	{
 		.width = 3280,
@@ -348,7 +373,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 0,
 			.top = 0,
 		},
-		.fll_def = 2615,
+		.fll_def = 2484,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3280x2464_regs),
@@ -364,7 +389,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 8,
 			.top = 8,
 		},
-		.fll_def = 2615,
+		.fll_def = 2468,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3268x2448_regs),
@@ -380,11 +405,30 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 8,
 			.top = 8,
 		},
-		.fll_def = 2615,
+		.fll_def = 2468,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_3264x2448_regs),
 			.regs = mode_3264x2448_regs,
+		},
+	},
+	{
+		/* The ISP5.0 front pipeline (CAM_A) captures this windowed
+		 * mode: same readout width as 3264x2448, cropped to 1840
+		 * lines starting at row 312 (vendor "custom4"). */
+		.width = 3264,
+		.height = 1840,
+		.crop = {
+			.width = 3264,
+			.height = 1840,
+			.left = 8,
+			.top = 312,
+		},
+		.fll_def = 1916,
+		.llp = 3672,
+		.reg_list = {
+			.num_of_regs = ARRAY_SIZE(mode_3264x1840_regs),
+			.regs = mode_3264x1840_regs,
 		},
 	},
 	{
@@ -396,7 +440,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 672,
 			.top = 684,
 		},
-		.fll_def = 1306,
+		.fll_def = 1116,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1940x1096_regs),
@@ -412,7 +456,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 672,
 			.top = 684,
 		},
-		.fll_def = 1306,
+		.fll_def = 1116,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1936x1096_regs),
@@ -428,7 +472,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 680,
 			.top = 692,
 		},
-		.fll_def = 1306,
+		.fll_def = 1100,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1924x1080_regs),
@@ -444,7 +488,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 680,
 			.top = 692,
 		},
-		.fll_def = 1306,
+		.fll_def = 1100,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1920x1080_regs),
@@ -460,7 +504,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 0,
 			.top = 0,
 		},
-		.fll_def = 1306,
+		.fll_def = 1252,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1640x1232_regs),
@@ -476,7 +520,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 0,
 			.top = 304,
 		},
-		.fll_def = 1306,
+		.fll_def = 958,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1640x922_regs),
@@ -492,7 +536,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 344,
 			.top = 496,
 		},
-		.fll_def = 1306,
+		.fll_def = 958,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1300x736_regs),
@@ -508,7 +552,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 344,
 			.top = 496,
 		},
-		.fll_def = 1306,
+		.fll_def = 958,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1296x736_regs),
@@ -524,7 +568,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 360,
 			.top = 512,
 		},
-		.fll_def = 1306,
+		.fll_def = 3831,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1284x720_regs),
@@ -540,7 +584,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 360,
 			.top = 512,
 		},
-		.fll_def = 1306,
+		.fll_def = 3831,
 		.llp = 1836,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_1280x720_regs),
@@ -556,7 +600,7 @@ static const struct imx355_mode supported_modes[] = {
 			.left = 0,
 			.top = 0,
 		},
-		.fll_def = 652,
+		.fll_def = 636,
 		.llp = 3672,
 		.reg_list = {
 			.num_of_regs = ARRAY_SIZE(mode_820x616_regs),
@@ -564,6 +608,32 @@ static const struct imx355_mode supported_modes[] = {
 		},
 	},
 };
+
+/*
+ * Some ISP pipelines only support a single sensor readout mode.  mode_index
+ * restricts the mode list exposed to userspace to one entry of supported_modes
+ * (-1 keeps all modes).
+ */
+static int mode_index = -1;
+module_param(mode_index, int, 0444);
+MODULE_PARM_DESC(mode_index,
+		 "Expose only this index into supported_modes (-1 = all modes)");
+
+static inline bool imx355_mode_restricted(void)
+{
+	return mode_index >= 0 && mode_index < ARRAY_SIZE(supported_modes);
+}
+
+static inline const struct imx355_mode *imx355_modes_base(void)
+{
+	return imx355_mode_restricted() ? &supported_modes[mode_index] :
+					  supported_modes;
+}
+
+static inline unsigned int imx355_modes_count(void)
+{
+	return imx355_mode_restricted() ? 1 : ARRAY_SIZE(supported_modes);
+}
 
 static inline struct imx355 *to_imx355(struct v4l2_subdev *_sd)
 {
@@ -683,16 +753,16 @@ static int imx355_enum_frame_size(struct v4l2_subdev *sd,
 {
 	struct imx355 *imx355 = to_imx355(sd);
 
-	if (fse->index >= ARRAY_SIZE(supported_modes))
+	if (fse->index >= imx355_modes_count())
 		return -EINVAL;
 
 	if (fse->code != imx355_get_format_code(imx355)) {
 		return -EINVAL;
 	}
 
-	fse->min_width = supported_modes[fse->index].width;
+	fse->min_width = imx355_modes_base()[fse->index].width;
 	fse->max_width = fse->min_width;
-	fse->min_height = supported_modes[fse->index].height;
+	fse->min_height = imx355_modes_base()[fse->index].height;
 	fse->max_height = fse->min_height;
 
 	return 0;
@@ -729,8 +799,8 @@ imx355_set_pad_format(struct v4l2_subdev *sd,
 	 */
 	fmt->format.code = imx355_get_format_code(imx355);
 
-	mode = v4l2_find_nearest_size(supported_modes,
-				      ARRAY_SIZE(supported_modes),
+	mode = v4l2_find_nearest_size(imx355_modes_base(),
+				      imx355_modes_count(),
 				      width, height,
 				      fmt->format.width, fmt->format.height);
 	imx355_update_pad_format(imx355, mode, fmt);
@@ -793,8 +863,8 @@ static int imx355_entity_init_state(struct v4l2_subdev *subdev,
 
 	fmt.which = sd_state ? V4L2_SUBDEV_FORMAT_TRY : V4L2_SUBDEV_FORMAT_ACTIVE;
 	fmt.format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
-	fmt.format.width = supported_modes[0].width;
-	fmt.format.height = supported_modes[0].height;
+	fmt.format.width = imx355_modes_base()[0].width;
+	fmt.format.height = imx355_modes_base()[0].height;
 
 	imx355_set_pad_format(subdev, sd_state, &fmt);
 
@@ -821,8 +891,8 @@ static int imx355_start_streaming(struct imx355 *imx355)
 	state = v4l2_subdev_get_locked_active_state(&imx355->sd);
 	fmt = v4l2_subdev_state_get_format(state, 0);
 	crop = v4l2_subdev_state_get_crop(state, 0);
-	mode = v4l2_find_nearest_size(supported_modes,
-				      ARRAY_SIZE(supported_modes),
+	mode = v4l2_find_nearest_size(imx355_modes_base(),
+				      imx355_modes_count(),
 				      width, height, fmt->width, fmt->height);
 	cci_multi_reg_write(imx355->regmap, mode->reg_list.regs,
 			    mode->reg_list.num_of_regs, &ret);
@@ -1030,7 +1100,7 @@ static int imx355_init_controls(struct imx355 *imx355)
 {
 	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *ctrl_hdlr;
-	const struct imx355_mode *mode = &supported_modes[0];
+	const struct imx355_mode *mode = &imx355_modes_base()[0];
 	s64 exposure_max;
 	s64 vblank_def;
 	s64 hblank;

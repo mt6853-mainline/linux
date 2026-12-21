@@ -475,6 +475,30 @@ config VIDEO_OV13B10
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV13B10 camera.
 
+config VIDEO_GC02M1B
+	tristate "GalaxyCore GC02M1B sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore
+	  GC02M1B (mono) camera.
+
+config VIDEO_GC02K0
+	tristate "GalaxyCore GC02K0 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the GalaxyCore
+	  GC02K0 camera.
+
+config VIDEO_OV16A10
+	tristate "OmniVision OV16A10 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV16A10 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov16a10.
+
 config VIDEO_OV2640
 	tristate "OmniVision OV2640 sensor support"
 	help

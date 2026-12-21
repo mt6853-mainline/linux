@@ -21,6 +21,7 @@
 #include "mt6735-pm-domains.h"
 #include "mt6795-pm-domains.h"
 #include "mt6853-pm-domains.h"
+#include "mt6853-md-power.h"
 #include "mt6858-pm-domains.h"
 #include "mt6893-pm-domains.h"
 #include "mt8167-pm-domains.h"
@@ -73,6 +74,7 @@ struct scpsys_domain {
 	int num_subsys_clks;
 	struct clk_bulk_data *subsys_clks;
 	struct regulator *supply;
+	struct mt6853_md_power mt6853_md;
 };
 
 struct scpsys {
@@ -696,11 +698,29 @@ static int scpsys_modem_sec_power_on(bool on)
 	return 0;
 }
 
+static int scpsys_mt6853_md_power(struct scpsys_domain *pd, bool on)
+{
+	struct scpsys *scpsys = pd->scpsys;
+	struct regmap *infra = scpsys->bus_prot[scpsys->bus_prot_index[BUS_PROT_BLOCK_INFRA]];
+	int ret;
+
+	if (on)
+		ret = mt6853_md_power_on(&pd->mt6853_md, scpsys->base, infra);
+	else
+		ret = mt6853_md_power_off(&pd->mt6853_md, scpsys->base, infra);
+	if (pd->mt6853_md.faulted)
+		dev_err(scpsys->dev, "MD power state uncertain; retain owner resources until reboot\n");
+	return ret;
+}
+
 static int scpsys_power_on(struct generic_pm_domain *genpd)
 {
 	struct scpsys_domain *pd = container_of(genpd, struct scpsys_domain, genpd);
 	struct scpsys *scpsys = pd->scpsys;
 	int ret;
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6853_MD_PWRSEQ))
+		return scpsys_mt6853_md_power(pd, true);
 
 	ret = scpsys_regulator_enable(pd->supply);
 	if (ret)
@@ -788,6 +808,9 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
 {
 	struct scpsys *scpsys = pd->scpsys;
 	int ret;
+
+	if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6853_MD_PWRSEQ))
+		return scpsys_mt6853_md_power(pd, false);
 
 	ret = scpsys_bus_protect_enable(pd, 0);
 	if (ret < 0)
@@ -975,6 +998,12 @@ generic_pm_domain *scpsys_add_one_domain(struct scpsys *scpsys, struct device_no
 		pd->genpd.name = node->name;
 
 	if (scpsys->soc_data->type == SCPSYS_MTCMOS_TYPE_DIRECT_CTL) {
+		if (MTK_SCPD_CAPS(pd, MTK_SCPD_MT6853_MD_PWRSEQ) &&
+		    (pd->supply || pd->num_clks || pd->num_subsys_clks)) {
+			ret = -EINVAL;
+			dev_err(scpsys->dev, "%pOF: MD resources must be managed by its owner\n", node);
+			goto err_put_subsys_clocks;
+		}
 		pd->genpd.power_off = scpsys_power_off;
 		pd->genpd.power_on = scpsys_power_on;
 	} else {
@@ -1412,6 +1441,9 @@ static int scpsys_probe(struct platform_device *pdev)
 		dev_err(dev, "no regmap available\n");
 		return PTR_ERR(scpsys->base);
 	}
+
+	/* SPM requires unlock key 0x0b160001 in SPM_POWERON_CONFIG_SET (offset 0x0) */
+	regmap_set_bits(scpsys->base, 0x0, 0x0b160001);
 
 	if (of_find_property(np, "access-controllers", NULL))
 		ret = scpsys_get_bus_protection(dev, scpsys);

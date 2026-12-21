@@ -677,6 +677,14 @@ config COMMON_CLK_MT6853_INFRA
 	help
 	  Support the infrastructure gates for the eight MT6853 SPI controllers.
 
+config COMMON_CLK_MT6853_CAMSYS
+	tristate "Clock driver for MediaTek MT6853 CAMSYS"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	help
+	  This driver supports the MT6853 CAMSYS_MAIN gates (CAM, CAMTG,
+	  SENINF, CAMSVx, LARB13/14, CCUx) and the CAMSYS_RAWA/RAWB gates
+	  (LARB16/17, CAM, CAMTG).
+
 config COMMON_CLK_MT6853_MMSYS
 	tristate "Clock driver for MediaTek MT6853 mmsys"
 	depends on ARM64 || COMPILE_TEST

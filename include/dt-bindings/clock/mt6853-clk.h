@@ -9,9 +9,20 @@
 #define CLK_APMIXED_MAINPLL		1
 #define CLK_APMIXED_UNIVPLL		2
 #define CLK_APMIXED_MSDCPLL		3
-#define CLK_APMIXED_NR_CLK		4
+#define CLK_APMIXED_ARMPLL_LL		4
+#define CLK_APMIXED_ARMPLL_L		5
+#define CLK_APMIXED_CCIPLL		6
+#define CLK_APMIXED_APLL1		7
+#define CLK_APMIXED_APLL2		8
+#define CLK_APMIXED_NR_CLK		9
 
-/* TOPCKGEN: GPU and SPI branches. */
+/* MCUSYS: CPU cluster and bus clock multiplexers. */
+#define CLK_MCU_ARMPLL_LL_SEL		0
+#define CLK_MCU_ARMPLL_BL_SEL		1
+#define CLK_MCU_ARMPLL_BUS_SEL		2
+#define CLK_MCU_NR_CLK			3
+
+/* TOPCKGEN: GPU, SPI and Audio branches. */
 #define CLK_TOP_MFG_REF_SEL		0
 #define CLK_TOP_MFG_PLL_SEL		1
 #define CLK_TOP_MAINPLL_D5_D2		2
@@ -20,9 +31,121 @@
 #define CLK_TOP_MAINPLL_D6_D4		5
 #define CLK_TOP_MSDCPLL_D4		6
 #define CLK_TOP_SPI_SEL			7
-#define CLK_TOP_NR_CLK			8
+#define CLK_TOP_MAINPLL_D4		8
+#define CLK_TOP_MAINPLL_D4_D2		9
+#define CLK_TOP_MAINPLL_D4_D4		10
+#define CLK_TOP_MAINPLL_D4_D8		11
+#define CLK_TOP_MAINPLL_D4_D16		12
+#define CLK_TOP_MAINPLL_D5_D8		13
+#define CLK_TOP_MAINPLL_D7_D4		14
+#define CLK_TOP_MAINPLL_D7_D8		15
+#define CLK_TOP_UNIVPLL_D7		16
+#define CLK_TOP_APLL1			17
+#define CLK_TOP_APLL1_D2		18
+#define CLK_TOP_APLL1_D4		19
+#define CLK_TOP_APLL1_D8		20
+#define CLK_TOP_APLL2			21
+#define CLK_TOP_APLL2_D2		22
+#define CLK_TOP_APLL2_D4		23
+#define CLK_TOP_APLL2_D8		24
+#define CLK_TOP_AUDIO_SEL		25
+#define CLK_TOP_AUD_INTBUS_SEL		26
+#define CLK_TOP_AUD_ENGEN1_SEL		27
+#define CLK_TOP_AUD_ENGEN2_SEL		28
+#define CLK_TOP_AUD_1_SEL		29
+#define CLK_TOP_AUD_2_SEL		30
+#define CLK_TOP_AUDIO_H_SEL		31
+#define CLK_TOP_APLL_I2S0_M_SEL		32
+#define CLK_TOP_APLL_I2S1_M_SEL		33
+#define CLK_TOP_APLL_I2S2_M_SEL		34
+#define CLK_TOP_APLL_I2S3_M_SEL		35
+#define CLK_TOP_APLL_I2S4_M_SEL		36
+#define CLK_TOP_APLL_I2S5_M_SEL		37
+#define CLK_TOP_APLL_I2S6_M_SEL		38
+#define CLK_TOP_APLL_I2S7_M_SEL		39
+#define CLK_TOP_APLL_I2S8_M_SEL		40
+#define CLK_TOP_APLL_I2S9_M_SEL		41
+#define CLK_TOP_APLL12_DIV0		42
+#define CLK_TOP_APLL12_DIV1		43
+#define CLK_TOP_APLL12_DIV2		44
+#define CLK_TOP_APLL12_DIV3		45
+#define CLK_TOP_APLL12_DIV4		46
+#define CLK_TOP_APLL12_DIVB		47
+#define CLK_TOP_APLL12_DIV5		48
+#define CLK_TOP_APLL12_DIV6		49
+#define CLK_TOP_APLL12_DIV7		50
+#define CLK_TOP_APLL12_DIV8		51
+#define CLK_TOP_APLL12_DIV9		52
+#define CLK_TOP_UNIVPLL_D2		53
+#define CLK_TOP_MAINPLL_D7_D2		54
+#define CLK_TOP_MAINPLL_D6		55
+#define CLK_TOP_MAINPLL_D6_D2		56
+#define CLK_TOP_UNIVPLL_D4_D4		57
+#define CLK_TOP_UNIVPLL_D4_D2		58
+#define CLK_TOP_OSC_D4			59
+#define CLK_TOP_AXI_SEL			60
+#define CLK_TOP_AXI			61
+#define CLK_TOP_DPMAIF_MAIN_SEL		62
+#define CLK_TOP_DPMAIF_MAIN		63
+#define CLK_TOP_UNIVPLL_192M		64
+#define CLK_TOP_UNIVPLL_192M_D2		65
+#define CLK_TOP_UNIVPLL_192M_D4		66
+#define CLK_TOP_UNIVPLL_192M_D8		67
+#define CLK_TOP_UNIVPLL_192M_D16	68
+#define CLK_TOP_UNIVPLL_192M_D32	69
+#define CLK_TOP_UNIVPLL_D4		70
+#define CLK_TOP_UNIVPLL_D5		71
+#define CLK_TOP_UNIVPLL_D6_D8		72
+#define CLK_TOP_UNIVPLL_D6_D16		73
+#define CLK_TOP_UNIVPLL_D6_D2		74
+#define CLK_TOP_CSW_F26M_CK_D2		75
+#define CLK_TOP_TCK_26M_MX9		76
+#define CLK_TOP_CAM_SEL			77
+#define CLK_TOP_CAM			78
+#define CLK_TOP_CAMTG_SEL		79
+#define CLK_TOP_CAMTG			80
+#define CLK_TOP_CAMTG2_SEL		81
+#define CLK_TOP_CAMTG2			82
+#define CLK_TOP_CAMTG3_SEL		83
+#define CLK_TOP_CAMTG3			84
+#define CLK_TOP_CAMTG4_SEL		85
+#define CLK_TOP_CAMTG4			86
+#define CLK_TOP_CAMTG5_SEL		87
+#define CLK_TOP_CAMTG5			88
+#define CLK_TOP_NR_CLK			89
 
-/* INFRACFG_AO: SPI controller gates. */
+/* CAMSYS_MAIN gates (stock clk-mt6853-cam_m.c) */
+#define CLK_CAM_M_LARB13		0
+#define CLK_CAM_M_LARB14		1
+#define CLK_CAM_M_RESERVED0		2
+#define CLK_CAM_M_CAM			3
+#define CLK_CAM_M_CAMTG			4
+#define CLK_CAM_M_SENINF		5
+#define CLK_CAM_M_CAMSV1		6
+#define CLK_CAM_M_CAMSV2		7
+#define CLK_CAM_M_CAMSV3		8
+#define CLK_CAM_M_CCU0			9
+#define CLK_CAM_M_CCU1			10
+#define CLK_CAM_M_MRAW0			11
+#define CLK_CAM_M_RESERVED2		12
+#define CLK_CAM_M_FAKE_ENG		13
+#define CLK_CAM_M_CCU_GALS		14
+#define CLK_CAM_M_CAM2MM_GALS		15
+#define CLK_CAM_M_NR_CLK		16
+
+/* CAMSYS_RAWA gates (stock clk-mt6853-cam_ra.c) */
+#define CLK_CAM_RA_LARBX		0
+#define CLK_CAM_RA_CAM			1
+#define CLK_CAM_RA_CAMTG		2
+#define CLK_CAM_RA_NR_CLK		3
+
+/* CAMSYS_RAWB gates (stock clk-mt6853-cam_ra.c, pwr status bit 25) */
+#define CLK_CAM_RB_LARBX		0
+#define CLK_CAM_RB_CAM			1
+#define CLK_CAM_RB_CAMTG		2
+#define CLK_CAM_RB_NR_CLK		3
+
+/* INFRACFG_AO: SPI and connectivity controller gates. */
 #define CLK_INFRA_SPI0			0
 #define CLK_INFRA_SPI1			1
 #define CLK_INFRA_SPI2			2
@@ -31,7 +154,22 @@
 #define CLK_INFRA_SPI5			5
 #define CLK_INFRA_SPI6			6
 #define CLK_INFRA_SPI7			7
-#define CLK_INFRA_NR_CLK			8
+#define CLK_INFRA_BTIF			8
+#define CLK_INFRA_CCIF4_AP		9
+#define CLK_INFRA_AP_DMA		10
+#define CLK_INFRA_AUDIO			11
+#define CLK_INFRA_AUDIO_26M_B		12
+#define CLK_INFRA_CCIF_AP		13
+#define CLK_INFRA_CCIF_MD		14
+#define CLK_INFRA_CCIF1_AP		15
+#define CLK_INFRA_CCIF1_MD		16
+#define CLK_INFRA_CCIF2_AP		17
+#define CLK_INFRA_CCIF2_MD		18
+#define CLK_INFRA_CCIF4_MD		19
+#define CLK_INFRA_CCIF5_MD		20
+#define CLK_INFRA_DPMAIF_MAIN		21
+#define CLK_INFRA_CLDMA_BCLK		22
+#define CLK_INFRA_NR_CLK		23
 
 /* MFGCFG */
 #define CLK_MFG_BG3D			0
@@ -65,5 +203,40 @@
 #define CLK_MM_DSI0_DSI_CK_DOMAIN	24
 #define CLK_MM_DISP_26M			25
 #define CLK_MM_NR_CLK			26
+
+/* AUDSYS: Audio subsystem clock gates (compatible with MT8192 AUDSYS) */
+#define CLK_AUD_AFE			0
+#define CLK_AUD_22M			1
+#define CLK_AUD_24M			2
+#define CLK_AUD_APLL2_TUNER		3
+#define CLK_AUD_APLL_TUNER		4
+#define CLK_AUD_TDM			5
+#define CLK_AUD_ADC			6
+#define CLK_AUD_DAC			7
+#define CLK_AUD_DAC_PREDIS		8
+#define CLK_AUD_TML			9
+#define CLK_AUD_NLE			10
+#define CLK_AUD_I2S1_B			11
+#define CLK_AUD_I2S2_B			12
+#define CLK_AUD_I2S3_B			13
+#define CLK_AUD_I2S4_B			14
+#define CLK_AUD_CONNSYS_I2S_ASRC	15
+#define CLK_AUD_GENERAL1_ASRC		16
+#define CLK_AUD_GENERAL2_ASRC		17
+#define CLK_AUD_DAC_HIRES		18
+#define CLK_AUD_ADC_HIRES		19
+#define CLK_AUD_ADC_HIRES_TML		20
+#define CLK_AUD_ADDA6_ADC		21
+#define CLK_AUD_ADDA6_ADC_HIRES		22
+#define CLK_AUD_3RD_DAC			23
+#define CLK_AUD_3RD_DAC_PREDIS		24
+#define CLK_AUD_3RD_DAC_TML		25
+#define CLK_AUD_3RD_DAC_HIRES		26
+#define CLK_AUD_I2S5_B			27
+#define CLK_AUD_I2S6_B			28
+#define CLK_AUD_I2S7_B			29
+#define CLK_AUD_I2S8_B			30
+#define CLK_AUD_I2S9_B			31
+#define CLK_AUD_NR_CLK			32
 
 #endif /* _DT_BINDINGS_CLK_MT6853_H */

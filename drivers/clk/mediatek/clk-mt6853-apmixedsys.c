@@ -15,7 +15,18 @@ static const struct clk_ops mt6853_shared_pll_ops = {
 	.recalc_rate = mtk_pll_recalc_rate,
 };
 
-#define MT6853_PLL(_id, _name, _base, _ops) { \
+/*
+ * AP MCU PLLs (armpll_ll, armpll_l, ccipll) are always running and managed by
+ * APMIXEDSYS / MCUCFG. Do not touch pwr_addr or attempt prepare/unprepare,
+ * which would write into CON3 analog registers and corrupt the PLL bias.
+ */
+static const struct clk_ops mt6853_arm_pll_ops = {
+	.recalc_rate	= mtk_pll_recalc_rate,
+	.determine_rate	= mtk_pll_determine_rate,
+	.set_rate	= mtk_pll_set_rate,
+};
+
+#define MT6853_PLL(_id, _name, _base, _flags, _ops) { \
 	.id = _id, \
 	.name = _name, \
 	.reg = _base, \
@@ -27,14 +38,52 @@ static const struct clk_ops mt6853_shared_pll_ops = {
 	.pcwibits = 8, \
 	.fmin = 1500UL * MHZ, \
 	.fmax = 3800UL * MHZ, \
+	.flags = _flags, \
 	.ops = _ops, \
 }
 
+#define MT6853_ARM_PLL(_id, _name, _base) { \
+	.id = _id, \
+	.name = _name, \
+	.reg = _base, \
+	.pwr_reg = 0, \
+	.pd_reg = (_base) + 4, \
+	.pd_shift = 24, \
+	.pcw_reg = (_base) + 4, \
+	.pcwbits = 22, \
+	.pcwibits = 8, \
+	.fmin = 1000UL * MHZ, \
+	.fmax = 3800UL * MHZ, \
+	.flags = 0, \
+	.ops = &mt6853_arm_pll_ops, \
+}
+
+#define MT6853_APLL(_id, _name, _base, _pcw_reg) { \
+	.id = _id, \
+	.name = _name, \
+	.reg = _base, \
+	.pwr_reg = (_base) + 0x10, \
+	.pd_reg = (_base) + 4, \
+	.pd_shift = 24, \
+	.pcw_reg = _pcw_reg, \
+	.pcwbits = 32, \
+	.pcwibits = 8, \
+	.fmin = 1500UL * MHZ, \
+	.fmax = 3800UL * MHZ, \
+	.flags = 0, \
+	.ops = &mt6853_shared_pll_ops, \
+}
+
 static const struct mtk_pll_data mt6853_plls[] = {
-	MT6853_PLL(CLK_APMIXED_MFGPLL, "mfgpll", 0x268, NULL),
-	MT6853_PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x340, &mt6853_shared_pll_ops),
-	MT6853_PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x308, &mt6853_shared_pll_ops),
-	MT6853_PLL(CLK_APMIXED_MSDCPLL, "msdcpll", 0x350, &mt6853_shared_pll_ops),
+	MT6853_PLL(CLK_APMIXED_MFGPLL, "mfgpll", 0x268, 0, NULL),
+	MT6853_PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x340, 0, &mt6853_shared_pll_ops),
+	MT6853_PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x308, 0, &mt6853_shared_pll_ops),
+	MT6853_PLL(CLK_APMIXED_MSDCPLL, "msdcpll", 0x350, 0, &mt6853_shared_pll_ops),
+	MT6853_ARM_PLL(CLK_APMIXED_ARMPLL_LL, "armpll_ll", 0x208),
+	MT6853_ARM_PLL(CLK_APMIXED_ARMPLL_L, "armpll_l", 0x218),
+	MT6853_ARM_PLL(CLK_APMIXED_CCIPLL, "ccipll", 0x258),
+	MT6853_APLL(CLK_APMIXED_APLL1, "apll1", 0x318, 0x320),
+	MT6853_APLL(CLK_APMIXED_APLL2, "apll2", 0x32c, 0x334),
 };
 
 static int mt6853_apmixed_probe(struct platform_device *pdev)

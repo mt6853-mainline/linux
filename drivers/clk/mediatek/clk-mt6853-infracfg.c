@@ -30,10 +30,28 @@ static const struct mtk_gate_regs mt6853_infra_spi6_regs = {
 	.sta_ofs = 0xc8,
 };
 
+static const struct mtk_gate_regs mt6853_infra_btif_regs = {
+	.set_ofs = 0x80,
+	.clr_ofs = 0x84,
+	.sta_ofs = 0x90,
+};
+
+static const struct mtk_gate_regs mt6853_infra_apdma_regs = {
+	.set_ofs = 0xd0,
+	.clr_ofs = 0xd4,
+	.sta_ofs = 0xd8,
+};
+
 #define GATE_SPI(_id, _name, _regs, _shift) \
 	GATE_MTK(_id, _name, "spi_sel", _regs, _shift, &mtk_clk_gate_ops_setclr)
 
-static const struct mtk_gate mt6853_infra_spi_gates[] = {
+#define GATE_CONN(_id, _name, _regs, _shift) \
+	GATE_MTK(_id, _name, "clk26m", _regs, _shift, &mtk_clk_gate_ops_setclr)
+
+#define GATE_MD(_id, _name, _regs, _shift) \
+	GATE_MTK(_id, _name, "axi_ck", _regs, _shift, &mtk_clk_gate_ops_setclr)
+
+static const struct mtk_gate mt6853_infra_gates[] = {
 	GATE_SPI(CLK_INFRA_SPI0, "infra_spi0", &mt6853_infra_spi0_regs, 1),
 	GATE_SPI(CLK_INFRA_SPI1, "infra_spi1", &mt6853_infra_spi1_regs, 6),
 	GATE_SPI(CLK_INFRA_SPI2, "infra_spi2", &mt6853_infra_spi1_regs, 9),
@@ -42,11 +60,27 @@ static const struct mtk_gate mt6853_infra_spi_gates[] = {
 	GATE_SPI(CLK_INFRA_SPI5, "infra_spi5", &mt6853_infra_spi1_regs, 26),
 	GATE_SPI(CLK_INFRA_SPI6, "infra_spi6", &mt6853_infra_spi6_regs, 30),
 	GATE_SPI(CLK_INFRA_SPI7, "infra_spi7", &mt6853_infra_spi6_regs, 31),
+	GATE_CONN(CLK_INFRA_BTIF, "infra_btif", &mt6853_infra_btif_regs, 31),
+	GATE_CONN(CLK_INFRA_CCIF4_AP, "infra_ccif4_ap", &mt6853_infra_spi6_regs, 28),
+	GATE_CONN(CLK_INFRA_AP_DMA, "infra_ap_dma", &mt6853_infra_apdma_regs, 31),
+	GATE_CONN(CLK_INFRA_AUDIO, "infra_audio", &mt6853_infra_spi0_regs, 25),
+	GATE_CONN(CLK_INFRA_AUDIO_26M_B, "infra_audio_26m_b", &mt6853_infra_spi1_regs, 4),
+	GATE_MD(CLK_INFRA_CCIF_AP, "infra_ccif_ap", &mt6853_infra_spi0_regs, 23),
+	GATE_MD(CLK_INFRA_CCIF_MD, "infra_ccif_md", &mt6853_infra_spi0_regs, 26),
+	GATE_MD(CLK_INFRA_CCIF1_AP, "infra_ccif1_ap", &mt6853_infra_spi0_regs, 12),
+	GATE_MD(CLK_INFRA_CCIF1_MD, "infra_ccif1_md", &mt6853_infra_spi0_regs, 13),
+	GATE_MD(CLK_INFRA_CCIF2_AP, "infra_ccif2_ap", &mt6853_infra_spi6_regs, 16),
+	GATE_MD(CLK_INFRA_CCIF2_MD, "infra_ccif2_md", &mt6853_infra_spi6_regs, 17),
+	GATE_MD(CLK_INFRA_CCIF4_MD, "infra_ccif4_md", &mt6853_infra_spi6_regs, 29),
+	GATE_MD(CLK_INFRA_CCIF5_MD, "infra_ccif5_md", &mt6853_infra_spi6_regs, 10),
+	GATE_MD(CLK_INFRA_CLDMA_BCLK, "infra_cldma_bclk", &mt6853_infra_spi1_regs, 3),
+	GATE_MTK(CLK_INFRA_DPMAIF_MAIN, "infra_dpmaif_main", "dpmaif_main_ck",
+		 &mt6853_infra_spi6_regs, 26, &mtk_clk_gate_ops_setclr),
 };
 
 static const struct mtk_clk_desc mt6853_infra_desc = {
-	.clks = mt6853_infra_spi_gates,
-	.num_clks = ARRAY_SIZE(mt6853_infra_spi_gates),
+	.clks = mt6853_infra_gates,
+	.num_clks = ARRAY_SIZE(mt6853_infra_gates),
 };
 
 static const struct of_device_id mt6853_infra_match[] = {

@@ -105,6 +105,7 @@ static void clk_mt8192_aud_remove(struct platform_device *pdev)
 
 static const struct of_device_id of_match_clk_mt8192_aud[] = {
 	{ .compatible = "mediatek,mt8192-audsys", .data = &aud_desc },
+	{ .compatible = "mediatek,mt6853-audsys", .data = &aud_desc },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, of_match_clk_mt8192_aud);

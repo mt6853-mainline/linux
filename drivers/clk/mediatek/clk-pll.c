@@ -121,10 +121,17 @@ static void mtk_pll_set_rate_regs(struct mtk_clk_pll *pll, u32 pcw,
 	val &= ~GENMASK(pll->data->pcw_shift + pll->data->pcwbits - 1,
 			pll->data->pcw_shift);
 	val |= pcw << pll->data->pcw_shift;
-	writel(val, pll->pcw_addr);
-	chg = readl(pll->pcw_chg_addr) |
-	      BIT(pll->data->pcw_chg_bit ? : PCW_CHG_BIT);
-	writel(chg, pll->pcw_chg_addr);
+	if (pll->pcw_addr == pll->pcw_chg_addr) {
+		val |= BIT(pll->data->pcw_chg_bit ? : PCW_CHG_BIT);
+		writel(val, pll->pcw_addr);
+		/* Readback to ensure write reached hardware before delay */
+		(void)readl(pll->pcw_addr);
+	} else {
+		writel(val, pll->pcw_addr);
+		chg = readl(pll->pcw_chg_addr) |
+		      BIT(pll->data->pcw_chg_bit ? : PCW_CHG_BIT);
+		writel(chg, pll->pcw_chg_addr);
+	}
 	if (pll->tuner_addr)
 		writel(val + 1, pll->tuner_addr);
 

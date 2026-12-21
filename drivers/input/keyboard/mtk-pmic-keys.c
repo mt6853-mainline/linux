@@ -280,17 +280,30 @@ static int mtk_pmic_key_setup(struct mtk_pmic_keys *keys,
 static int mtk_pmic_keys_suspend(struct device *dev)
 {
 	struct mtk_pmic_keys *keys = dev_get_drvdata(dev);
-	int index;
+	int wake_irqs[MTK_PMIC_MAX_KEY_COUNT * 2];
+	int index, count = 0, ret;
 
 	for (index = 0; index < MTK_PMIC_MAX_KEY_COUNT; index++) {
 		if (keys->keys[index].wakeup) {
-			enable_irq_wake(keys->keys[index].irq);
-			if (keys->keys[index].irq_r > 0)
-				enable_irq_wake(keys->keys[index].irq_r);
+			ret = enable_irq_wake(keys->keys[index].irq);
+			if (ret)
+				goto rollback;
+			wake_irqs[count++] = keys->keys[index].irq;
+			if (keys->keys[index].irq_r > 0) {
+				ret = enable_irq_wake(keys->keys[index].irq_r);
+				if (ret)
+					goto rollback;
+				wake_irqs[count++] = keys->keys[index].irq_r;
+			}
 		}
 	}
 
 	return 0;
+
+rollback:
+	while (count)
+		disable_irq_wake(wake_irqs[--count]);
+	return ret;
 }
 
 static int mtk_pmic_keys_resume(struct device *dev)

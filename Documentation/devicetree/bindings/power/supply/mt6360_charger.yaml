@@ -21,6 +21,63 @@ properties:
     description: Maximum CHGIN regulation voltage in uV.
     enum: [ 5500000, 6500000, 11000000, 14500000 ]
 
+  richtek,charge-current-microamp:
+    description: |
+      Fast charge current programmed by the OS once an input is present, in uA.
+      The current the battery actually receives is still bounded by the input
+      current limit below.
+    minimum: 100000
+    maximum: 5000000
+
+  richtek,sdp-input-current-microamp:
+    description: Input current limit for a standard downstream port, in uA.
+    minimum: 100000
+    maximum: 3250000
+
+  richtek,cdp-input-current-microamp:
+    description: Input current limit for a charging downstream port, in uA.
+    minimum: 100000
+    maximum: 3250000
+
+  richtek,dcp-input-current-microamp:
+    description: Input current limit for a dedicated charging port, in uA.
+    minimum: 100000
+    maximum: 3250000
+
+  richtek,mivr-microvolt:
+    description: Minimum input voltage regulation threshold, in uV.
+    minimum: 3900000
+    maximum: 13400000
+
+  richtek,eoc-current-microamp:
+    description: End of charge (termination) current, in uA.
+    minimum: 100000
+    maximum: 850000
+
+  richtek,precharge-current-microamp:
+    description: Pre-charge current for a deeply discharged battery, in uA.
+    minimum: 100000
+    maximum: 850000
+
+  monitored-battery:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Phandle to the monitored simple-battery node.
+
+  power-supplies:
+    maxItems: 1
+    description: Phandle to the USB Type-C / TCPC power supply supplier.
+
+  io-channels:
+    minItems: 1
+    maxItems: 4
+    description: IIO ADC channels for battery voltage, current, and temperature.
+
+  io-channel-names:
+    minItems: 1
+    maxItems: 4
+    items:
+      enum: [ vbat, ibat, temp ]
+
   usb-otg-vbus-regulator:
     type: object
     description: OTG boost regulator.
@@ -37,6 +94,12 @@ examples:
     mt6360_charger: charger {
       compatible = "mediatek,mt6360-chg";
       richtek,vinovp-microvolt = <14500000>;
+      richtek,charge-current-microamp = <2000000>;
+      richtek,sdp-input-current-microamp = <500000>;
+      richtek,dcp-input-current-microamp = <1500000>;
+      richtek,mivr-microvolt = <4600000>;
+      richtek,eoc-current-microamp = <200000>;
+      richtek,precharge-current-microamp = <200000>;
 
       otg_vbus_regulator: usb-otg-vbus-regulator {
         regulator-name = "usb-otg-vbus";

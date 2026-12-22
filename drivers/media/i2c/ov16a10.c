@@ -1094,10 +1094,39 @@ static int ov16a10_entity_init_state(struct v4l2_subdev *sd,
 	return ov16a10_set_pad_format(sd, sd_state, &fmt);
 }
 
+static int ov16a10_get_selection(struct v4l2_subdev *sd,
+				 struct v4l2_subdev_state *sd_state,
+				 struct v4l2_subdev_selection *sel)
+{
+	if (sel->pad)
+		return -EINVAL;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+		sel->r = (struct v4l2_rect) { 0, 0, 4656, 3496 };
+		return 0;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r = (struct v4l2_rect) { 24, 20, 4608, 3456 };
+		return 0;
+	case V4L2_SEL_TGT_CROP:
+		sel->r = (struct v4l2_rect) {
+			.left = 24,
+			.top = 252,
+			.width = OV16A10_WIDTH,
+			.height = OV16A10_HEIGHT,
+		};
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct v4l2_subdev_pad_ops ov16a10_pad_ops = {
 	.enum_mbus_code = ov16a10_enum_mbus_code,
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = ov16a10_set_pad_format,
+	.get_selection = ov16a10_get_selection,
 	.enum_frame_size = ov16a10_enum_frame_size,
 };
 

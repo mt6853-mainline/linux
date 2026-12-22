@@ -43,6 +43,8 @@
 #define DIP_DMA_STATUS		0x10b8
 #define DIP_CQ_STATUS		0x10d8
 #define DIP_CQ_BASE		0x1208
+#define DIP_CCM			0x3040
+#define DIP_CCM_COEFF		GENMASK(12, 0)
 #define DIP_GGM1		0x30c0
 #define DIP_YNR			0x4700
 #define DIP_YNR_FRAME		GENMASK(19, 16)
@@ -66,13 +68,32 @@ struct dip_mode {
 	u16 width;
 	u16 height;
 	u8 phase;
+	const s16 (*ccm)[3];
+};
+
+static const s16 dip_ccm_identity[3][3] = {
+	{ 512,   0,   0 },
+	{   0, 512,   0 },
+	{   0,   0, 512 },
+};
+
+static const s16 dip_ccm_ov16a10[3][3] = {
+	{ 608,  -88,  -8 },
+	{ -14,  556, -30 },
+	{  -1, -125, 638 },
+};
+
+static const s16 dip_ccm_imx355[3][3] = {
+	{ 694, -172, -10 },
+	{ -23,  557, -22 },
+	{   4,  -98, 606 },
 };
 
 static const struct dip_mode dip_modes[] = {
-	{ DIP_FG_BGGR, 1600, 1200, 0 },
-	{ DIP_FG_BGGR, 1280, 960, 0 },
-	{ DIP_FG_RGGB, 2128, 1200, 3 },
-	{ DIP_FG_MONO, 1280, 960, 0 },
+	{ DIP_FG_BGGR, 1600, 1200, 0, dip_ccm_ov16a10 },
+	{ DIP_FG_BGGR, 1280, 960, 0, dip_ccm_identity },
+	{ DIP_FG_RGGB, 2128, 1200, 3, dip_ccm_imx355 },
+	{ DIP_FG_MONO, 1280, 960, 0, dip_ccm_identity },
 };
 
 struct dip_device {
@@ -241,6 +262,20 @@ static int dip_init_cq(struct dip_device *dip)
 	return 0;
 }
 
+static void dip_color_matrix(void __iomem *regs, const struct dip_mode *mode)
+{
+	unsigned int row;
+
+	for (row = 0; row < 3; row++) {
+		const s16 *coeff = mode->ccm[row];
+		void __iomem *base = regs + DIP_CCM + row * 8;
+
+		writel((coeff[0] & DIP_CCM_COEFF) |
+		       ((coeff[1] & DIP_CCM_COEFF) << 16), base);
+		writel(coeff[2] & DIP_CCM_COEFF, base + 4);
+	}
+}
+
 static void dip_tone_tables(void __iomem *regs)
 {
 	static const u16 gamma[] = {
@@ -348,6 +383,7 @@ static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
 	writel(0x610, regs + 0x25f4);
 	writel(15, regs + 0x25f8);
 	writel(0x7894, regs + 0x2620);
+	dip_color_matrix(regs, mode);
 	dip_tone_tables(regs);
 	dip_spatial_filters(regs);
 	for (index = 0; index < 7; index++)

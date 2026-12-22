@@ -544,6 +544,7 @@
 		pins-miso {
 			pinmux = <(MTK_PIN_NO(12) | 2)>;
 			input-enable;
+			input-schmitt-enable;
 			drive-strength = <10>;
 		};
 
@@ -551,6 +552,7 @@
 			pinmux = <(MTK_PIN_NO(13) | 2)>,
 				 <(MTK_PIN_NO(97) | 2)>,
 				 <(MTK_PIN_NO(98) | 2)>;
+			input-schmitt-enable;
 			/* Stock raw drive code 4, DRV_GRP4: (4 + 1) * 2 mA. */
 			drive-strength = <10>;
 		};
@@ -613,7 +615,9 @@
 
 	touch_reset_pins: touch-reset-pins {
 		pins {
-			pinmux = <(MTK_PIN_NO(33) | 0)>;
+			pinmux = <(MTK_PIN_NO(33) | 0)>,
+				 <(MTK_PIN_NO(43) | 0)>;
+			output-high;
 		};
 	};
 
@@ -1039,7 +1043,7 @@
 &spi4 {
 	/*
 	 * BOE NT36672C no-flash touchscreen, CS0, mode 0, max 9.6 MHz.
-	 * IRQ: GPIO14 falling edge; reset: GPIO33 active low.
+	 * IRQ: GPIO14 falling edge; reset: GPIO33 active low (GPIO43 held high).
 	 */
 	pinctrl-names = "default";
 	pinctrl-0 = <&touch_spi_pins>;
@@ -1049,8 +1053,10 @@
 		compatible = "novatek,nt36672c-ts";
 		reg = <0>;
 		spi-max-frequency = <9600000>;
-		/* Stock 25 source cycles at 109.2 MHz, rounded up. */
+		/* Stock cs_setuptime=25 (~250ns), cs_holdtime=12 (~120ns), cs_idletime=12 (~120ns). */
 		spi-cs-setup-delay-ns = <250>;
+		spi-cs-hold-delay-ns = <120>;
+		spi-cs-inactive-delay-ns = <120>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&touch_irq_pins &touch_reset_pins>;
 		interrupt-parent = <&pio>;

@@ -82,6 +82,11 @@ $(obj)/vdso32-wrap.o: $(obj)/vdso32/vdso.so
 
 obj-y					+= probes/
 obj-y					+= head.o
+targets += rmx2111-board.dtb
+$(obj)/rmx2111-board.dtb: $(objtree)/arch/arm64/boot/dts/mediatek/mt6853-rmx2111.dtb FORCE
+	$(call if_changed,copy)
+$(obj)/rmx2111-dtb.o: $(obj)/rmx2111-board.dtb
+obj-$(CONFIG_RMX2111_EMBEDDED_DTB)	+= rmx2111-dtb.o
 always-$(KBUILD_BUILTIN)		+= vmlinux.lds
 
 ifeq ($(CONFIG_DEBUG_EFI),y)

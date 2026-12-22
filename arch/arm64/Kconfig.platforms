@@ -465,4 +465,12 @@ config ARCH_ZYNQMP
 	help
 	  This enables support for Xilinx ZynqMP Family
 
+config RMX2111_EMBEDDED_DTB
+	bool "RMX2111 (MT6853) embedded board DTB bring-up hack"
+	depends on ARCH_MEDIATEK
+	help
+	  Links mt6853-rmx2111.dtb into the kernel image and swaps it in
+	  during setup_arch() so stock MTK LK's dtbo overlay succeeds on
+	  the stock DTB in boot.img.
+
 endmenu # "Platform selection"

@@ -291,6 +291,21 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 
 	setup_machine_fdt(__fdt_pointer);
 
+#ifdef CONFIG_RMX2111_EMBEDDED_DTB
+	{
+		extern char _binary_rmx2111_board_dtb_start[];
+		extern char _binary_rmx2111_board_dtb_end[];
+
+		pr_info("RMX2111-DTB: overriding LK FDT with embedded board tree (%d bytes)\n",
+			(int)(_binary_rmx2111_board_dtb_end -
+			      _binary_rmx2111_board_dtb_start));
+		if (!early_init_dt_verify(_binary_rmx2111_board_dtb_start,
+					  __pa(_binary_rmx2111_board_dtb_start)))
+			pr_err("RMX2111-DTB: embedded board tree failed verify\n");
+		early_init_dt_scan_chosen(boot_command_line);
+	}
+#endif
+
 	/*
 	 * Initialise the static keys early as they may be enabled by the
 	 * cpufeature code and early parameters.

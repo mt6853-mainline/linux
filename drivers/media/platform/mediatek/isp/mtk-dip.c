@@ -11,12 +11,14 @@
 #include <linux/regmap.h>
 
 #include <media/media-device.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-dma-contig.h>
 
 #define DIP_NAME "mtk-dip"
+#define V4L2_CID_MTK_DIP_YNR_STRENGTH	(V4L2_CID_USER_BASE + 0x1240)
 #define DIP_FG_RGGB v4l2_fourcc('p', 'R', 'M', 'T')
 #define DIP_FG_BGGR v4l2_fourcc('p', 'B', 'M', 'T')
 #define DIP_FG_MONO v4l2_fourcc('m', 'B', 'M', 'T')
@@ -48,6 +50,8 @@
 #define DIP_GGM1		0x30c0
 #define DIP_YNR			0x4700
 #define DIP_YNR_FRAME		GENMASK(19, 16)
+#define DIP_YNR_LUT_START	26
+#define DIP_YNR_LUT_END		36
 #define DIP_IGGM		0x50c0
 #define DIP_GGM3		0x5a80
 #define DIP_EE			0x6200
@@ -118,7 +122,26 @@ struct dip_ctx {
 	struct v4l2_fh fh;
 	struct dip_device *dip;
 	const struct dip_mode *mode;
+	struct v4l2_ctrl_handler controls;
+	struct v4l2_ctrl *strength;
 	u32 sequence;
+};
+
+struct dip_buffer {
+	struct v4l2_m2m_buffer m2m;
+	u8 strength;
+};
+
+static const u32 dip_ynr_levels[] = {
+	0x06040201, 0x06050302, 0x08060402,
+};
+
+static const struct v4l2_ctrl_config dip_ynr_control = {
+	.id = V4L2_CID_MTK_DIP_YNR_STRENGTH,
+	.name = "YNR Strength",
+	.type = V4L2_CTRL_TYPE_INTEGER,
+	.max = ARRAY_SIZE(dip_ynr_levels) - 1,
+	.step = 1,
 };
 
 static const u8 dip_ostdl[][29] = {
@@ -309,7 +332,7 @@ static void dip_tone_tables(void __iomem *regs)
 	writel(0x1ffe, regs + DIP_IGGM + 0x800);
 }
 
-static void dip_spatial_filters(void __iomem *regs)
+static void dip_spatial_filters(void __iomem *regs, u8 strength)
 {
 	static const u32 ynr[] = {
 		DIP_YNR_FRAME | 0x2e0b, 0x10101010, 0x10101010, 0x3003204b, 0x04081808,
@@ -318,8 +341,7 @@ static void dip_spatial_filters(void __iomem *regs)
 		0x00000000, 0x00c08040, 0x1c181410, 0x08080808, 0x00c08040,
 		0x08080808, 0x00000000, 0x10401008, 0x00200020, 0x00180000,
 		0x00000006,
-		[26 ... 35] = 0x06040201,
-		0x080c1014, 0x3333fcc8, 0x1010050a, 0x81ff0200,
+		[DIP_YNR_LUT_END] = 0x080c1014, 0x3333fcc8, 0x1010050a, 0x81ff0200,
 		0x1e19140f, 0x20200c0c, 0x08083000, 0x00000000, 0x0000000c,
 		0x21001f00, 0x0000f0d0, 0x00010004, 0x00000000, 0x00000000,
 		0x756b5400, 0xe7dda580, 0x7e745b00, 0xe7dda889, 0x01160115,
@@ -342,13 +364,18 @@ static void dip_spatial_filters(void __iomem *regs)
 	};
 	unsigned int index;
 
-	for (index = 0; index < ARRAY_SIZE(ynr); index++)
-		writel(ynr[index], regs + DIP_YNR + index * 4);
+	for (index = 0; index < ARRAY_SIZE(ynr); index++) {
+		u32 value = ynr[index];
+
+		if (index >= DIP_YNR_LUT_START && index < DIP_YNR_LUT_END)
+			value = dip_ynr_levels[strength];
+		writel(value, regs + DIP_YNR + index * 4);
+	}
 	for (index = 0; index < ARRAY_SIZE(ee); index++)
 		writel(ee[index], regs + DIP_EE + index * 4);
 }
 
-static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
+static void dip_configure(struct dip_device *dip, const struct dip_mode *mode, u8 strength)
 {
 	void __iomem *regs = dip->regs;
 	unsigned int index;
@@ -385,7 +412,7 @@ static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
 	writel(0x7894, regs + 0x2620);
 	dip_color_matrix(regs, mode);
 	dip_tone_tables(regs);
-	dip_spatial_filters(regs);
+	dip_spatial_filters(regs, strength);
 	for (index = 0; index < 7; index++)
 		writel(0, regs + 0x4198 + index * 4);
 	writel(15, regs + 0x41c4);
@@ -461,14 +488,14 @@ static int dip_tile(struct dip_device *dip, const struct dip_mode *mode,
 	return 0;
 }
 
-static int dip_process(struct dip_ctx *ctx, dma_addr_t src, dma_addr_t dst)
+static int dip_process(struct dip_ctx *ctx, dma_addr_t src, dma_addr_t dst, u8 strength)
 {
 	struct dip_device *dip = ctx->dip;
 	const struct dip_mode *mode = ctx->mode;
 	u32 column, width, busy;
 	int ret;
 
-	dip_configure(dip, mode);
+	dip_configure(dip, mode, strength);
 	for (column = 0; column < mode->width; column += width) {
 		width = min_t(u32, mode->width - column, DIP_TILE_WIDTH);
 		ret = dip_tile(dip, mode, src, dst, column, width);
@@ -664,6 +691,7 @@ static int dip_queue_setup(struct vb2_queue *queue, unsigned int *buffers,
 static int dip_buf_prepare(struct vb2_buffer *buf)
 {
 	struct dip_ctx *ctx = vb2_get_drv_priv(buf->vb2_queue);
+	struct dip_buffer *frame = container_of(buf, struct dip_buffer, m2m.vb.vb2_buf);
 	bool src = V4L2_TYPE_IS_OUTPUT(buf->type);
 	struct v4l2_pix_format pix;
 	dma_addr_t addr = vb2_dma_contig_plane_dma_addr(buf, 0);
@@ -673,6 +701,8 @@ static int dip_buf_prepare(struct vb2_buffer *buf)
 	    addr > U32_MAX - pix.sizeimage + 1 ||
 	    (src && vb2_get_plane_payload(buf, 0) < pix.sizeimage))
 		return -EINVAL;
+	if (src)
+		frame->strength = v4l2_ctrl_g_ctrl(ctx->strength);
 	vb2_set_plane_payload(buf, 0, pix.sizeimage);
 	to_vb2_v4l2_buffer(buf)->field = V4L2_FIELD_NONE;
 	return 0;
@@ -744,7 +774,7 @@ static int dip_queue_init(void *priv, struct vb2_queue *src, struct vb2_queue *d
 		queue->type = index ? V4L2_BUF_TYPE_VIDEO_CAPTURE : V4L2_BUF_TYPE_VIDEO_OUTPUT;
 		queue->io_modes = VB2_MMAP | VB2_DMABUF;
 		queue->drv_priv = ctx;
-		queue->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
+		queue->buf_struct_size = sizeof(struct dip_buffer);
 		queue->ops = &dip_queue_ops;
 		queue->mem_ops = &vb2_dma_contig_memops;
 		queue->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
@@ -764,13 +794,14 @@ static void dip_work(struct work_struct *work)
 	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
 	struct vb2_v4l2_buffer *src = v4l2_m2m_next_src_buf(m2m);
 	struct vb2_v4l2_buffer *dst = v4l2_m2m_next_dst_buf(m2m);
+	struct dip_buffer *frame = container_of(src, struct dip_buffer, m2m.vb);
 	dma_addr_t input = vb2_dma_contig_plane_dma_addr(&src->vb2_buf, 0);
 	dma_addr_t output = vb2_dma_contig_plane_dma_addr(&dst->vb2_buf, 0);
 	int ret = -EINVAL;
 
 	if (input + vb2_get_plane_payload(&src->vb2_buf, 0) <= output ||
 	    output + vb2_get_plane_payload(&dst->vb2_buf, 0) <= input)
-		ret = dip_process(ctx, input, output);
+		ret = dip_process(ctx, input, output, frame->strength);
 	v4l2_m2m_buf_copy_metadata(src, dst);
 	src->sequence = ctx->sequence++;
 	dst->sequence = src->sequence;
@@ -801,15 +832,26 @@ static int dip_open(struct file *file)
 	ctx->dip = dip;
 	ctx->mode = &dip_modes[0];
 	v4l2_fh_init(&ctx->fh, &dip->video);
+	v4l2_ctrl_handler_init(&ctx->controls, 1);
+	ctx->strength = v4l2_ctrl_new_custom(&ctx->controls, &dip_ynr_control, NULL);
+	if (ctx->controls.error) {
+		ret = ctx->controls.error;
+		goto err_free;
+	}
+	ctx->fh.ctrl_handler = &ctx->controls;
 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(dip->m2m, ctx, dip_queue_init);
 	if (IS_ERR(ctx->fh.m2m_ctx)) {
 		ret = PTR_ERR(ctx->fh.m2m_ctx);
-		v4l2_fh_exit(&ctx->fh);
-		kfree(ctx);
-		return ret;
+		goto err_free;
 	}
 	v4l2_fh_add(&ctx->fh, file);
 	return 0;
+
+err_free:
+	v4l2_fh_exit(&ctx->fh);
+	v4l2_ctrl_handler_free(&ctx->controls);
+	kfree(ctx);
+	return ret;
 }
 
 static int dip_release(struct file *file)
@@ -821,6 +863,7 @@ static int dip_release(struct file *file)
 	mutex_unlock(&ctx->dip->lock);
 	v4l2_fh_del(&ctx->fh, file);
 	v4l2_fh_exit(&ctx->fh);
+	v4l2_ctrl_handler_free(&ctx->controls);
 	kfree(ctx);
 	return 0;
 }

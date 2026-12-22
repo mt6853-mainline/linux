@@ -467,6 +467,7 @@ struct mtk_isp5 {
 	struct v4l2_async_notifier notifier;
 	struct v4l2_subdev *sensor;	/* sensor of the active profile */
 	struct v4l2_subdev *sensors[MTK_ISP5_SENSOR_MAX];
+	struct v4l2_subdev *legacy_lens;
 	enum mtk_isp5_sensor_id active_profile;
 	struct dev_pm_domain_list *pds;
 
@@ -3683,6 +3684,11 @@ static int mtk_isp5_notifier_bound(struct v4l2_async_notifier *notifier,
 	int id;
 	int ret;
 
+	if (sen->function == MEDIA_ENT_F_LENS) {
+		isp->legacy_lens = sd;
+		return 0;
+	}
+
 	if (sen->function != MEDIA_ENT_F_CAM_SENSOR) {
 		dev_info(isp->dev, "bound non-sensor subdev %s (function 0x%x)\n",
 			 sd->name, sen->function);
@@ -3766,8 +3772,49 @@ static int mtk_isp5_notifier_bound(struct v4l2_async_notifier *notifier,
 	return 0;
 }
 
+static int mtk_isp5_notifier_complete(struct v4l2_async_notifier *notifier)
+{
+	struct mtk_isp5 *isp = container_of(notifier, struct mtk_isp5, notifier);
+	struct v4l2_subdev *rear = isp->sensors[MTK_ISP5_SENSOR_OV16A10];
+	struct v4l2_subdev *lens = isp->legacy_lens;
+	struct media_link *link;
+	int ret;
+
+	ret = v4l2_device_register_subdev_nodes(&isp->v4l2_dev);
+	if (ret || !rear || !lens || lens->v4l2_dev != &isp->v4l2_dev)
+		return ret;
+
+	if (__media_entity_next_link(&rear->entity, NULL, MEDIA_LNK_FL_ANCILLARY_LINK))
+		return 0;
+
+	link = media_create_ancillary_link(&rear->entity, &lens->entity);
+	return PTR_ERR_OR_ZERO(link);
+}
+
+static int mtk_isp5_add_legacy_lens(struct mtk_isp5 *isp, struct device_node *sensor)
+{
+	struct device_node *camsv __free(device_node) = NULL;
+	struct device_node *lens __free(device_node) = NULL;
+	struct v4l2_async_connection *asc;
+
+	if (of_property_present(sensor, "lens-focus"))
+		return 0;
+
+	camsv = of_graph_get_remote_node(sensor, 0, 0);
+	if (!camsv)
+		return 0;
+	lens = of_parse_phandle(camsv, "lens", 0);
+	if (!lens || !of_device_is_available(lens))
+		return 0;
+
+	asc = v4l2_async_nf_add_fwnode(&isp->notifier, of_fwnode_handle(lens),
+				       struct v4l2_async_connection);
+	return PTR_ERR_OR_ZERO(asc);
+}
+
 static const struct v4l2_async_notifier_operations mtk_isp5_notifier_ops = {
 	.bound = mtk_isp5_notifier_bound,
+	.complete = mtk_isp5_notifier_complete,
 };
 
 static void __iomem *mtk_isp5_map_shared(struct platform_device *pdev,
@@ -4203,6 +4250,14 @@ static int mtk_isp5_probe(struct platform_device *pdev)
 				neps++;
 				remote = of_graph_get_remote_port_parent(ep);
 				id = mtk_isp5_sensor_id_from_node(remote);
+				if (id == MTK_ISP5_SENSOR_OV16A10 && !seen[id]) {
+					ret = mtk_isp5_add_legacy_lens(isp, remote);
+					if (ret) {
+						of_node_put(remote);
+						of_node_put(ep);
+						goto err_notifier;
+					}
+				}
 				if (id >= 0)
 					seen[id] = true;
 				of_node_put(remote);

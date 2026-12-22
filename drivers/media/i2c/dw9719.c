@@ -41,6 +41,8 @@
 
 #define DW9718S_SACT			CCI_REG8(5)
 #define DW9718S_SACT_PERIOD_8_8MS	0x19
+#define DW9718S_POWER_UP_US		2000
+#define DW9718S_SAC_SETTLE_US		9000
 
 #define DW9719_INFO			CCI_REG8(0)
 #define DW9719_ID			0xF1
@@ -120,6 +122,9 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 	ret = regulator_enable(dw9719->regulator);
 	if (ret)
 		return ret;
+
+	if (dw9719->model == DW9718S)
+		fsleep(DW9718S_POWER_UP_US);
 
 	/*
 	 * Need 100us to transition from SHUTDOWN to STANDBY.
@@ -290,8 +295,11 @@ static int dw9719_resume(struct device *dev)
 	if (ret)
 		return ret;
 
-	for (val = current_focus % DW9719_CTRL_STEPS; val < current_focus;
+	for (val = current_focus % DW9719_CTRL_STEPS; val <= current_focus;
 	     val += DW9719_CTRL_STEPS) {
+		if (val && val == current_focus && dw9719->model == DW9718S)
+			fsleep(DW9718S_SAC_SETTLE_US);
+
 		ret = dw9719_t_focus_abs(dw9719, val);
 		if (ret)
 			goto err_power_down;

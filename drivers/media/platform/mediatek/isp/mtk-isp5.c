@@ -468,7 +468,7 @@ struct mtk_isp5 {
 	struct v4l2_subdev *sensor;	/* sensor of the active profile */
 	struct v4l2_subdev *sensors[MTK_ISP5_SENSOR_MAX];
 	enum mtk_isp5_sensor_id active_profile;
-	struct dev_pm_domain_list *pds;	/* CAM, CAM_RAWx, ISP, ISP2 */
+	struct dev_pm_domain_list *pds;
 
 	struct mutex lock;		/* protects queues/formats */
 	spinlock_t buflock;		/* protects the port buffer lists */
@@ -3883,8 +3883,43 @@ static int mtk_isp5_register_port(struct mtk_isp5 *isp,
 	return 0;
 }
 
+static int mtk_isp5_runtime_resume(struct device *dev)
+{
+	struct mtk_isp5 *isp = dev_get_drvdata(dev);
+	struct device **domains = isp->pds->pd_devs;
+	int ret;
+
+	ret = pm_runtime_resume_and_get(domains[0]);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(domains[1]);
+	if (ret)
+		pm_runtime_put_sync(domains[0]);
+
+	return ret;
+}
+
+static int mtk_isp5_runtime_suspend(struct device *dev)
+{
+	struct mtk_isp5 *isp = dev_get_drvdata(dev);
+	struct device **domains = isp->pds->pd_devs;
+
+	pm_runtime_put_sync(domains[1]);
+	pm_runtime_put_sync(domains[0]);
+
+	return 0;
+}
+
+static const struct dev_pm_ops mtk_isp5_pm_ops = {
+	RUNTIME_PM_OPS(mtk_isp5_runtime_suspend, mtk_isp5_runtime_resume, NULL)
+};
+
 static int mtk_isp5_probe(struct platform_device *pdev)
 {
+	const struct dev_pm_domain_attach_data domains = {
+		.pd_flags = PD_FLAG_NO_DEV_LINK,
+	};
 	static const struct clk_bulk_data clks[] = {
 		{ .id = "larb13" },
 		{ .id = "cam" },
@@ -3972,13 +4007,12 @@ static int mtk_isp5_probe(struct platform_device *pdev)
 	 * sibling ISP/ISP2 domains are ImgSys1/ImgSys2 (DIP/WPE), not
 	 * ISP5 CAM_A/B; attaching them here leaves ImgSys clocks off and
 	 * makes scpsys time out on their bus-protect ACK when powering
-	 * down.  genpd skips its automatic attach for devices with more
-	 * than one power-domain, so the driver attaches the valid pair
-	 * itself through PM-runtime device links.
+	 * down.
 	 */
-	ret = devm_pm_domain_attach_list(dev, NULL, &isp->pds);
-	if (ret < 0)
-		return dev_err_probe(dev, ret, "failed to attach power domains\n");
+	ret = devm_pm_domain_attach_list(dev, &domains, &isp->pds);
+	if (ret != 2)
+		return dev_err_probe(dev, ret < 0 ? ret : -EINVAL,
+				     "failed to attach CAM and RAW domains\n");
 	dev_info(dev, "attached %d power domains\n", ret);
 
 	/*
@@ -4346,6 +4380,7 @@ static struct platform_driver mtk_isp5_driver = {
 	.driver = {
 		.name = MTK_ISP5_DRV_NAME,
 		.of_match_table = mtk_isp5_of_match,
+		.pm = &mtk_isp5_pm_ops,
 	},
 };
 module_platform_driver(mtk_isp5_driver);

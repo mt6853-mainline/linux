@@ -113,6 +113,7 @@ obj-$(CONFIG_COMMON_CLK_MT6853_GPU) += clk-mt6853-apmixedsys.o clk-mt6853-mcu.o
 obj-$(CONFIG_COMMON_CLK_MT6853_MFGCFG) += clk-mt6853-gpu.o
 obj-$(CONFIG_COMMON_CLK_MT6853_INFRA) += clk-mt6853-infracfg.o
 obj-$(CONFIG_COMMON_CLK_MT6853_CAMSYS) += clk-mt6853-cam.o
+obj-$(CONFIG_COMMON_CLK_MT6853_IMGSYS) += clk-mt6853-img.o
 obj-$(CONFIG_COMMON_CLK_MT8186_VDECSYS) += clk-mt8186-vdec.o
 obj-$(CONFIG_COMMON_CLK_MT8186_VENCSYS) += clk-mt8186-venc.o
 obj-$(CONFIG_COMMON_CLK_MT8186_WPESYS) += clk-mt8186-wpe.o

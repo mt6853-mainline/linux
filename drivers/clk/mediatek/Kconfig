@@ -685,6 +685,15 @@ config COMMON_CLK_MT6853_CAMSYS
 	  SENINF, CAMSVx, LARB13/14, CCUx) and the CAMSYS_RAWA/RAWB gates
 	  (LARB16/17, CAM, CAMTG).
 
+config COMMON_CLK_MT6853_IMGSYS
+	tristate "Clock driver for MediaTek MT6853 IMGSYS"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	select COMMON_CLK_MEDIATEK
+	default ARCH_MEDIATEK
+	help
+	  This driver supports the MT6853 IMGSYS1 and IMGSYS2 gates used by
+	  the DIP and WPE blocks.
+
 config COMMON_CLK_MT6853_MMSYS
 	tristate "Clock driver for MediaTek MT6853 mmsys"
 	depends on ARM64 || COMPILE_TEST

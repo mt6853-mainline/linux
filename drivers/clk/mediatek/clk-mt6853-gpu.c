@@ -79,6 +79,18 @@ static const char * const camtg_parents[] = {
 	"univpll_192m_d32",
 };
 
+static const char * const img1_parents[] = {
+	"tck_26m_mx9_ck", "univpll_d4", "tvdpll_ck", "mainpll_d4",
+	"univpll_d5", "mmpll_d6", "univpll_d6", "mainpll_d6",
+	"mmpll_d4_d2", "mainpll_d4_d2", "mmpll_d6_d2", "mmpll_d5_d2",
+};
+
+static const char * const img2_parents[] = {
+	"tck_26m_mx9_ck", "univpll_d4", "tvdpll_ck", "mainpll_d4",
+	"univpll_d5", "mmpll_d6", "univpll_d6", "mainpll_d6",
+	"mmpll_d4_d2", "mainpll_d4_d2", "mmpll_d6_d2", "mmpll_d5_d2",
+};
+
 static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D2, "univpll_d2", "univpll", 1, 2, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D7_D2, "mainpll_d7_d2", "mainpll", 1, 14, 0),
@@ -103,6 +115,13 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D7_D4, "mainpll_d7_d4", "mainpll", 1, 28, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D7_D8, "mainpll_d7_d8", "mainpll", 1, 56, 0),
 	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D7, "univpll_d7", "univpll", 1, 7, 0),
+	FACTOR(CLK_TOP_MMPLL_D4, "mmpll_d4", "mmpll", 1, 4),
+	FACTOR(CLK_TOP_MMPLL_D4_D2, "mmpll_d4_d2", "mmpll", 1, 8),
+	FACTOR(CLK_TOP_MMPLL_D5_D2, "mmpll_d5_d2", "mmpll", 1, 10),
+	FACTOR(CLK_TOP_MMPLL_D6, "mmpll_d6", "mmpll", 1, 6),
+	FACTOR(CLK_TOP_MMPLL_D6_D2, "mmpll_d6_d2", "mmpll", 1, 12),
+	FACTOR(CLK_TOP_MMPLL_D7, "mmpll_d7", "mmpll", 1, 7),
+	FACTOR(CLK_TOP_TVDPLL, "tvdpll_ck", "tvdpll", 1, 1),
 	FACTOR(CLK_TOP_APLL1, "apll1_ck", "apll1", 1, 1),
 	FACTOR(CLK_TOP_APLL1_D2, "apll1_d2", "apll1", 1, 2),
 	FACTOR(CLK_TOP_APLL1_D4, "apll1_d4", "apll1", 1, 4),
@@ -130,6 +149,8 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR(CLK_TOP_CAMTG3, "fcamtg3_ck", "camtg3_sel", 1, 1),
 	FACTOR(CLK_TOP_CAMTG4, "fcamtg4_ck", "camtg4_sel", 1, 1),
 	FACTOR(CLK_TOP_CAMTG5, "fcamtg5_ck", "camtg5_sel", 1, 1),
+	FACTOR(CLK_TOP_IMG1, "img1_ck", "img1_sel", 1, 1),
+	FACTOR(CLK_TOP_IMG2, "img2_ck", "img2_sel", 1, 1),
 };
 
 static const struct mtk_mux mt6853_top_muxes[] = {
@@ -161,6 +182,10 @@ static const struct mtk_mux mt6853_top_muxes[] = {
 			     0x100, 0x104, 0x108, 0, 2, 7, 0x008, 29),
 	MUX_CLR_SET_UPD(CLK_TOP_CAM_SEL, "cam_sel", cam_parents,
 			0x30, 0x34, 0x38, 16, 4, 0x4, 10),
+	MUX_CLR_SET_UPD(CLK_TOP_IMG1_SEL, "img1_sel", img1_parents,
+			0x20, 0x24, 0x28, 16, 4, 0x4, 6),
+	MUX_CLR_SET_UPD(CLK_TOP_IMG2_SEL, "img2_sel", img2_parents,
+			0x20, 0x24, 0x28, 24, 4, 0x4, 7),
 	MUX_CLR_SET_UPD(CLK_TOP_CAMTG_SEL, "camtg_sel", camtg_parents,
 			0x50, 0x54, 0x58, 24, 3, 0x4, 19),
 	MUX_CLR_SET_UPD(CLK_TOP_CAMTG2_SEL, "camtg2_sel", camtg_parents,

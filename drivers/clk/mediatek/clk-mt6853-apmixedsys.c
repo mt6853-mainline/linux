@@ -84,6 +84,10 @@ static const struct mtk_pll_data mt6853_plls[] = {
 	MT6853_ARM_PLL(CLK_APMIXED_CCIPLL, "ccipll", 0x258),
 	MT6853_APLL(CLK_APMIXED_APLL1, "apll1", 0x318, 0x320),
 	MT6853_APLL(CLK_APMIXED_APLL2, "apll2", 0x32c, 0x334),
+	MT6853_PLL(CLK_APMIXED_MMPLL, "mmpll", 0x360, 0,
+		   &mt6853_shared_pll_ops),
+	MT6853_PLL(CLK_APMIXED_TVDPLL, "tvdpll", 0x380, 0,
+		   &mt6853_shared_pll_ops),
 };
 
 static int mt6853_apmixed_probe(struct platform_device *pdev)

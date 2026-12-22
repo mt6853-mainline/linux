@@ -14,7 +14,9 @@
 #define CLK_APMIXED_CCIPLL		6
 #define CLK_APMIXED_APLL1		7
 #define CLK_APMIXED_APLL2		8
-#define CLK_APMIXED_NR_CLK		9
+#define CLK_APMIXED_MMPLL		9
+#define CLK_APMIXED_TVDPLL		10
+#define CLK_APMIXED_NR_CLK		11
 
 /* MCUSYS: CPU cluster and bus clock multiplexers. */
 #define CLK_MCU_ARMPLL_LL_SEL		0
@@ -112,7 +114,18 @@
 #define CLK_TOP_CAMTG4			86
 #define CLK_TOP_CAMTG5_SEL		87
 #define CLK_TOP_CAMTG5			88
-#define CLK_TOP_NR_CLK			89
+#define CLK_TOP_MMPLL_D4		89
+#define CLK_TOP_MMPLL_D4_D2		90
+#define CLK_TOP_MMPLL_D5_D2		91
+#define CLK_TOP_MMPLL_D6		92
+#define CLK_TOP_MMPLL_D6_D2		93
+#define CLK_TOP_MMPLL_D7		94
+#define CLK_TOP_TVDPLL			95
+#define CLK_TOP_IMG1_SEL		96
+#define CLK_TOP_IMG1			97
+#define CLK_TOP_IMG2_SEL		98
+#define CLK_TOP_IMG2			99
+#define CLK_TOP_NR_CLK			100
 
 /* CAMSYS_MAIN gates (stock clk-mt6853-cam_m.c) */
 #define CLK_CAM_M_LARB13		0
@@ -144,6 +157,22 @@
 #define CLK_CAM_RB_CAM			1
 #define CLK_CAM_RB_CAMTG		2
 #define CLK_CAM_RB_NR_CLK		3
+
+/* IMGSYS1 gates (stock clk-mt6853-imgsys1.c) */
+#define CLK_IMGSYS1_LARB9		0
+#define CLK_IMGSYS1_LARB10		1
+#define CLK_IMGSYS1_DIP			2
+#define CLK_IMGSYS1_GALS		3
+#define CLK_IMGSYS1_NR_CLK		4
+
+/* IMGSYS2 gates (stock clk-mt6853-imgsys2.c) */
+#define CLK_IMGSYS2_LARB9		0
+#define CLK_IMGSYS2_LARB10		1
+#define CLK_IMGSYS2_MFB			2
+#define CLK_IMGSYS2_WPE			3
+#define CLK_IMGSYS2_MSS			4
+#define CLK_IMGSYS2_GALS		5
+#define CLK_IMGSYS2_NR_CLK		6
 
 /* INFRACFG_AO: SPI and connectivity controller gates. */
 #define CLK_INFRA_SPI0			0

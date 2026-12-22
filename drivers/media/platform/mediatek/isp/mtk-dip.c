@@ -30,6 +30,8 @@
 #define DIP_RGB_EN		0x1010
 #define DIP_RGB2_EN		0x1014
 #define DIP_YUV_EN		0x1018
+#define DIP_YUV_EN_YNR		BIT(3)
+#define DIP_YUV_EN_EE		BIT(16)
 #define DIP_YUV2_EN		0x101c
 #define DIP_YUV3_EN		0x1020
 #define DIP_DMA_EN		0x1024
@@ -42,8 +44,12 @@
 #define DIP_CQ_STATUS		0x10d8
 #define DIP_CQ_BASE		0x1208
 #define DIP_GGM1		0x30c0
+#define DIP_YNR			0x4700
+#define DIP_YNR_FRAME		GENMASK(19, 16)
 #define DIP_IGGM		0x50c0
 #define DIP_GGM3		0x5a80
+#define DIP_EE			0x6200
+#define DIP_EE_FRAME		GENMASK(3, 0)
 #define DIP_CRSP		0x7680
 #define DIP_CROP		0x7a80
 #define DIP_LARB_BUSY		0x00c4
@@ -268,6 +274,45 @@ static void dip_tone_tables(void __iomem *regs)
 	writel(0x1ffe, regs + DIP_IGGM + 0x800);
 }
 
+static void dip_spatial_filters(void __iomem *regs)
+{
+	static const u32 ynr[] = {
+		DIP_YNR_FRAME | 0x2e0b, 0x10101010, 0x10101010, 0x3003204b, 0x04081808,
+		0x000410ff, 0x00000000, 0x04000007, 0xffc08040, 0x0c10100f,
+		0x18180002, 0x00a07828, 0x0c0c0c0c, 0x00000000, 0x00000000,
+		0x00000000, 0x00c08040, 0x1c181410, 0x08080808, 0x00c08040,
+		0x08080808, 0x00000000, 0x10401008, 0x00200020, 0x00180000,
+		0x00000006,
+		[26 ... 35] = 0x06040201,
+		0x080c1014, 0x3333fcc8, 0x1010050a, 0x81ff0200,
+		0x1e19140f, 0x20200c0c, 0x08083000, 0x00000000, 0x0000000c,
+		0x21001f00, 0x0000f0d0, 0x00010004, 0x00000000, 0x00000000,
+		0x756b5400, 0xe7dda580, 0x7e745b00, 0xe7dda889, 0x01160115,
+		0x01000100, 0x00f200d6, 0x00000100, 0xffffffff, 0x08080808,
+		0x00000000, 0x00000008, 0x00a07828, 0x00102000, 0x00000000,
+		0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+		0x00000000, 0x00000000, 0x00000000, 0x10101010, 0x10101010,
+		0x00000010, 0x00000000,
+	};
+	static const u32 ee[] = {
+		DIP_EE_FRAME, 0x00000001, 0x00000000, 0x030c0c0c, 0x08000000,
+		0x2001040e, 0x10040100, 0x10040100, 0x03fdfeff, 0x00142309,
+		0x02663c7f, 0x01336485, 0x0029dcdd, 0x00200000, 0x0000ffff,
+		0x00068027, 0xff000040, 0x00000606, 0x0000040c, 0x64106410,
+		0x223223ff, 0x000000a6, 0x018040ff, 0x00000004, 0x1e051000,
+		0xffc882aa, 0xc80a55c8, 0x30132010, 0x00001000, 0xffc84664,
+		0xc80a78c8, 0x004410ca, 0x00001000, 0xffc8c8fa, 0xc8145fc8,
+		0x001320c6, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+		0x00000000,
+	};
+	unsigned int index;
+
+	for (index = 0; index < ARRAY_SIZE(ynr); index++)
+		writel(ynr[index], regs + DIP_YNR + index * 4);
+	for (index = 0; index < ARRAY_SIZE(ee); index++)
+		writel(ee[index], regs + DIP_EE + index * 4);
+}
+
 static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
 {
 	void __iomem *regs = dip->regs;
@@ -285,7 +330,7 @@ static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
 	writel(0, regs + 0x1c);
 	writel(0x1001, regs + DIP_RGB_EN);
 	writel(6, regs + DIP_RGB2_EN);
-	writel(0x1000c9c3, regs + DIP_YUV_EN);
+	writel(0x1000c9c3 | DIP_YUV_EN_YNR | DIP_YUV_EN_EE, regs + DIP_YUV_EN);
 	writel(0x3e, regs + DIP_YUV2_EN);
 	writel(0, regs + DIP_YUV3_EN);
 	writel(1, regs + DIP_DMA_EN);
@@ -304,6 +349,7 @@ static void dip_configure(struct dip_device *dip, const struct dip_mode *mode)
 	writel(15, regs + 0x25f8);
 	writel(0x7894, regs + 0x2620);
 	dip_tone_tables(regs);
+	dip_spatial_filters(regs);
 	for (index = 0; index < 7; index++)
 		writel(0, regs + 0x4198 + index * 4);
 	writel(15, regs + 0x41c4);

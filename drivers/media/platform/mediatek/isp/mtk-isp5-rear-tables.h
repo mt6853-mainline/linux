@@ -10,6 +10,11 @@
 #ifndef __MTK_ISP5_REAR_TABLES_H
 #define __MTK_ISP5_REAR_TABLES_H
 
+#define MTK_ISP5_AFO_LEFT		14
+#define MTK_ISP5_AFO_TOP		10
+#define MTK_ISP5_AFO_BLOCK_WIDTH	66
+#define MTK_ISP5_AFO_BLOCK_HEIGHT	28
+
 /* ISP CAM_A (1a030000 outer view) configuration, rear sensor (3264x1840 centred crop, 1600x1200 FG_BAYER10 RRZO): 2682 entries */
 static const struct mtk_isp5_reg mtk_isp5_rear_isp[] = {
 	{ 0x00004, 0x0516ffaf },
@@ -420,14 +425,14 @@ static const struct mtk_isp5_reg mtk_isp5_rear_isp[] = {
 	{ 0x01314, 0x00d60048 },
 	{ 0x0131c, 0x000f0000 },
 	{ 0x01320, 0x43a004b0 },
-	{ 0x01340, 0x08550000 },
-	{ 0x01344, 0x0abf0000 },
+	{ 0x01340, 0x0cbf0000 },
+	{ 0x01344, 0x072f0000 },
 	{ 0x01380, 0x00301731 },
 	{ 0x01384, 0x00001f80 },
-	{ 0x01390, 0x00000856 },
-	{ 0x01394, 0x019002a4 },
+	{ 0x01390, 0x00000cc0 },
+	{ 0x01394, 0x000a000e },
 	{ 0x01398, 0x00100010 },
-	{ 0x0139c, 0x00100010 },
+	{ 0x0139c, 0x001c0042 },
 	{ 0x013a0, 0x00410031 },
 	{ 0x013b0, 0x242b240f },
 	{ 0x013b4, 0x00020a16 },

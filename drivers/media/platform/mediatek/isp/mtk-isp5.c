@@ -3568,6 +3568,36 @@ static int mtk_isp5_g_fmt(struct file *file, void *fh, struct v4l2_format *f)
 	return 0;
 }
 
+static int mtk_isp5_g_selection(struct file *file, void *fh,
+				struct v4l2_selection *sel)
+{
+	struct mtk_isp5_port *port = video_drvdata(file);
+
+	if (port->id != MTK_ISP5_PORT_AFO ||
+	    sel->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+		return -EINVAL;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+		sel->r = (struct v4l2_rect) {
+			.width = MTK_ISP5_DEF_WIDTH,
+			.height = MTK_ISP5_DEF_HEIGHT,
+		};
+		return 0;
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP:
+		sel->r = (struct v4l2_rect) {
+			.left = MTK_ISP5_AFO_LEFT,
+			.top = MTK_ISP5_AFO_TOP,
+			.width = MTK_ISP5_AFO_BLOCK_WIDTH * MTK_ISP5_AFO_WIDTH,
+			.height = MTK_ISP5_AFO_BLOCK_HEIGHT * MTK_ISP5_AFO_HEIGHT,
+		};
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static int mtk_isp5_try_fmt(struct file *file, void *fh, struct v4l2_format *f)
 {
 	struct mtk_isp5_port *port = video_drvdata(file);
@@ -3619,6 +3649,7 @@ static const struct v4l2_ioctl_ops mtk_isp5_ioctl_ops = {
 	.vidioc_enum_fmt_vid_cap = mtk_isp5_enum_fmt,
 	.vidioc_enum_framesizes	= mtk_isp5_enum_framesizes,
 	.vidioc_g_fmt_vid_cap	= mtk_isp5_g_fmt,
+	.vidioc_g_selection	= mtk_isp5_g_selection,
 	.vidioc_try_fmt_vid_cap	= mtk_isp5_try_fmt,
 	.vidioc_s_fmt_vid_cap	= mtk_isp5_s_fmt,
 	.vidioc_reqbufs		= mtk_isp5_reqbufs,

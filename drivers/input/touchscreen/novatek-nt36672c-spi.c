@@ -22,6 +22,7 @@
 
 #define NT36672C_MAX_TOUCHES	10
 #define NT36672C_FRAME_SIZE	65
+#define NT36672C_POINT_DATA_LEN	78
 #define NT36672C_MAX_PARTITIONS	64
 #define NT36672C_FW_SECTOR_SIZE	4096
 #define NT36672C_FW_MAX_SIZE	(148 * 1024)
@@ -86,6 +87,7 @@ struct nt36672c_ts {
 	size_t write_size;
 	size_t read_size;
 	unsigned int recovery_count;
+	unsigned int bad_pkt_count;
 	bool opened;
 	bool panel_prepared;
 	bool suspended;
@@ -320,6 +322,28 @@ static int nt36672c_read(struct nt36672c_ts *ts, u32 address,
 	return 0;
 }
 
+static int nt36672c_read_event_buf(struct nt36672c_ts *ts, u8 *data, size_t size)
+{
+	struct spi_transfer transfer = {
+		.tx_buf = ts->tx_buf,
+		.rx_buf = ts->rx_buf,
+		.len = size + 2,
+	};
+	int error;
+
+	if (size > ts->read_size)
+		return -EINVAL;
+	memset(ts->tx_buf, 0, transfer.len);
+	ts->tx_buf[0] = NT36672C_EVENT_BUF & 0x7f;
+	error = spi_sync_transfer(ts->spi, &transfer, 1);
+	if (error)
+		return error;
+	/* One address byte and one dummy byte precede the response. */
+	memcpy(data, ts->rx_buf + 2, size);
+
+	return 0;
+}
+
 static int nt36672c_bootloader_reset(struct nt36672c_ts *ts)
 {
 	int error;
@@ -377,6 +401,8 @@ static int nt36672c_set_crc_bank(struct nt36672c_ts *ts, unsigned int bank)
 static int nt36672c_check_boot(struct nt36672c_ts *ts)
 {
 	u8 data[16];
+	u8 reset_state = 0;
+	u8 crc_status = 0;
 	int error, i;
 
 	for (i = 0; i < 100; i++) {
@@ -384,31 +410,81 @@ static int nt36672c_check_boot(struct nt36672c_ts *ts)
 		error = nt36672c_read(ts, NT36672C_RESET_STATE, data, 1);
 		if (error)
 			return error;
-		if (data[0] >= 0xa1 && data[0] <= 0xaf)
+		reset_state = data[0];
+		if (reset_state >= 0xa0 && reset_state <= 0xaf)
 			break;
 	}
-	if (i == 100)
+	if (i == 100) {
+		u32 ilm_crc = 0, dlm_crc = 0;
+
+		if (!nt36672c_read(ts, NT36672C_CRC_STATUS, data, 1))
+			crc_status = data[0];
+		if (!nt36672c_read(ts, NT36672C_ILM_RESULT_CRC, data, 4))
+			ilm_crc = get_unaligned_le32(data);
+		if (!nt36672c_read(ts, NT36672C_DLM_RESULT_CRC, data, 4))
+			dlm_crc = get_unaligned_le32(data);
+		dev_err(&ts->spi->dev,
+			"Boot timeout: reset_state=0x%02x crc_status=0x%02x ilm=0x%08x(exp 0x%08x) dlm=0x%08x(exp 0x%08x)\n",
+			reset_state, crc_status, ilm_crc, ts->layout.parts[0].crc,
+			dlm_crc, ts->layout.parts[1].crc);
 		return -ETIMEDOUT;
+	}
 
 	error = nt36672c_read(ts, NT36672C_CRC_STATUS, data, 1);
 	if (error)
 		return error;
-	if (!(data[0] & BIT(2)) || (data[0] & 3))
+	crc_status = data[0];
+	if (crc_status & 3) {
+		dev_err(&ts->spi->dev, "CRC error status: 0x%02x\n", crc_status);
 		return -EBADMSG;
-	for (i = 0; i < 2; i++) {
-		error = nt36672c_read(ts, i ? NT36672C_DLM_RESULT_CRC : NT36672C_ILM_RESULT_CRC,
-					data, 4);
-		if (error)
-			return error;
-		if (get_unaligned_le32(data) != ts->layout.parts[i].crc)
-			return -EBADMSG;
+	}
+	if (crc_status & BIT(2)) {
+		for (i = 0; i < 2; i++) {
+			u32 crc;
+
+			error = nt36672c_read(ts, i ? NT36672C_DLM_RESULT_CRC : NT36672C_ILM_RESULT_CRC,
+						data, 4);
+			if (error)
+				return error;
+			crc = get_unaligned_le32(data);
+			if (crc != ts->layout.parts[i].crc) {
+				dev_err(&ts->spi->dev, "%s CRC mismatch: 0x%08x (exp 0x%08x)\n",
+					i ? "DLM" : "ILM", crc, ts->layout.parts[i].crc);
+				return -EBADMSG;
+			}
+		}
 	}
 
-	error = nt36672c_read(ts, NT36672C_FW_INFO, data, sizeof(data));
+	for (i = 0; i < 10; i++) {
+		error = nt36672c_read(ts, NT36672C_FW_INFO, data, sizeof(data));
+		if (error)
+			return error;
+		if (data[0] + data[1] == 0xff)
+			break;
+		usleep_range(10000, 11000);
+	}
+	if (i == 10) {
+		dev_err(&ts->spi->dev,
+			"FW version mismatch: reset_state=0x%02x crc_status=0x%02x info=0x%02x/0x%02x (exp 0x%02x)\n",
+			reset_state, crc_status, data[0], data[1], ts->layout.version);
+		return -EBADMSG;
+	}
+
+	dev_info(&ts->spi->dev,
+		 "NT36672C ready: fw_ver=0x%02x reset_state=0x%02x crc_status=0x%02x\n",
+		 data[0], reset_state, crc_status);
+
+	/* Lock the SPI page back to EVENT_BUF and drain any stale post-boot event. */
+	error = nt36672c_set_page(ts, NT36672C_EVENT_BUF);
 	if (error)
 		return error;
-	if (data[0] + data[1] != 0xff || data[0] != ts->layout.version)
-		return -EBADMSG;
+	{
+		u8 dummy[NT36672C_POINT_DATA_LEN];
+
+		error = nt36672c_read_event_buf(ts, dummy, sizeof(dummy));
+		if (error)
+			return error;
+	}
 
 	return 0;
 }
@@ -501,21 +577,23 @@ static irqreturn_t nt36672c_irq(int irq, void *data)
 {
 	struct nt36672c_ts *ts = data;
 	struct nt36672c_frame frame;
-	u8 packet[NT36672C_FRAME_SIZE];
+	u8 packet[NT36672C_POINT_DATA_LEN];
 	int error;
 
-	error = nt36672c_read(ts, NT36672C_EVENT_BUF, packet, sizeof(packet));
+	error = nt36672c_read_event_buf(ts, packet, sizeof(packet));
 	if (!error)
-		error = nt36672c_decode_frame(packet, sizeof(packet),
+		error = nt36672c_decode_frame(packet, NT36672C_FRAME_SIZE,
 					     ts->prop.max_x, ts->prop.max_y, &frame);
 	if (!error) {
 		ts->recovery_count = 0;
+		ts->bad_pkt_count = 0;
 		nt36672c_report_frame(ts, &frame);
 		return IRQ_HANDLED;
 	}
 
-	nt36672c_release_touches(ts);
 	if (error == -EHOSTDOWN) {
+		ts->bad_pkt_count = 0;
+		nt36672c_release_touches(ts);
 		/* Bound reload attempts if the controller keeps returning a reset pattern. */
 		if (++ts->recovery_count == 4) {
 			error = nt36672c_upload(ts);
@@ -527,6 +605,12 @@ static irqreturn_t nt36672c_irq(int irq, void *data)
 	} else {
 		ts->recovery_count = 0;
 		dev_err_ratelimited(&ts->spi->dev, "Touch packet failed: %d\n", error);
+		if (error == -EBADMSG && ++ts->bad_pkt_count == 4) {
+			if (nt36672c_set_page(ts, NT36672C_EVENT_BUF))
+				dev_warn_ratelimited(&ts->spi->dev, "Failed to re-sync EVENT_BUF page\n");
+		} else if (ts->bad_pkt_count > 4) {
+			ts->bad_pkt_count = 5;
+		}
 	}
 
 	return IRQ_HANDLED;
@@ -561,6 +645,7 @@ static int nt36672c_start(struct nt36672c_ts *ts)
 		goto power_off;
 
 	ts->recovery_count = 0;
+	ts->bad_pkt_count = 0;
 	ts->running = true;
 	enable_irq(ts->spi->irq);
 	return 0;
@@ -721,12 +806,12 @@ static int nt36672c_probe(struct spi_device *spi)
 	if (error)
 		return error;
 	max_transfer = min(spi_max_transfer_size(spi), spi_max_message_size(spi));
-	if (max_transfer < NT36672C_FRAME_SIZE + 2)
+	if (max_transfer < NT36672C_POINT_DATA_LEN + 2)
 		return -EOPNOTSUPP;
 	ts->write_size = min_t(size_t, NT36672C_TRANSFER_SIZE, max_transfer - 1);
 	ts->read_size = min_t(size_t, NT36672C_TRANSFER_SIZE, max_transfer - 2);
-	ts->tx_buf = devm_kmalloc(dev, NT36672C_TRANSFER_SIZE + 2, GFP_KERNEL);
-	ts->rx_buf = devm_kmalloc(dev, NT36672C_TRANSFER_SIZE + 2, GFP_KERNEL);
+	ts->tx_buf = devm_kmalloc(dev, NT36672C_TRANSFER_SIZE + 2, GFP_KERNEL | GFP_DMA);
+	ts->rx_buf = devm_kmalloc(dev, NT36672C_TRANSFER_SIZE + 2, GFP_KERNEL | GFP_DMA);
 	if (!ts->tx_buf || !ts->rx_buf)
 		return -ENOMEM;
 

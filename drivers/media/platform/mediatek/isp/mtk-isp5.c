@@ -231,6 +231,7 @@
 #define ISP5_CTL_EN2_AF_STAT		BIT(17)
 /* CTL_EN bit 6 must be clear on the front path or the TG raises TG_ERR. */
 #define ISP5_CTL_EN_BAD_MASK		BIT(6)
+#define ISP5_CTL_LTM_EN			BIT(8)
 /* TG_VF_CON / TG_SEN_MODE enable bits. */
 #define ISP5_TG_VF_EN			BIT(0)
 #define ISP5_TG_CMOS_EN			BIT(0)
@@ -1972,7 +1973,8 @@ static void mtk_isp5_hw_start(struct mtk_isp5 *isp)
 	 * the engine off at start; the port loop below enables it only for
 	 * an actual CRZO stream.
 	 */
-	v = readl(isp->base + ISP5_CTL_EN) & ~ISP5_CTL_CRZO_EN;
+	v = readl(isp->base + ISP5_CTL_EN) &
+	    ~(ISP5_CTL_CRZO_EN | ISP5_CTL_LTM_EN);
 	writel(v, isp->base + ISP5_CTL_EN);
 
 	mtk_isp5_apply_overrides(isp);

@@ -1115,6 +1115,7 @@
 		avdd-supply = <&cam0_vcama>;
 		dvdd-supply = <&mt6359_vcn13_ldo_reg>;
 		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		lens-focus = <&camera_main_af>;
 		reset-gpios = <&pio 54 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&cam0_pins>;
@@ -1311,8 +1312,6 @@
 &camsv3 {
 	status = "okay";
 	memory-region = <&cam0_cma>;
-	/* Optional VCM lens; registered into camsv's v4l2_device for a devnode. */
-	lens = <&camera_main_af>;
 
 	port {
 		#address-cells = <1>;

@@ -1238,6 +1238,14 @@
 				data-lanes = <1>;
 				link-frequencies = /bits/ 64 <328000000>;
 			};
+
+			gc02k0_out_isp: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&cam1_in_gc02k0>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <328000000>;
+			};
 		};
 	};
 };
@@ -1274,6 +1282,14 @@
 			gc02m1b_out: endpoint@0 {
 				reg = <0>;
 				remote-endpoint = <&camsv3_in_gc02m1b>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <336000000>;
+			};
+
+			gc02m1b_out_isp: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&cam1_in_gc02m1b>;
 				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 				data-lanes = <1>;
 				link-frequencies = /bits/ 64 <336000000>;
@@ -1541,6 +1557,19 @@
 };
 
 &topckgen {
+	status = "okay";
+};
+
+&imgsys1_clk {
+	status = "okay";
+};
+
+&dip {
+	memory-region = <&cam0_cma>;
+	status = "okay";
+};
+
+&imgsys2_clk {
 	status = "okay";
 };
 

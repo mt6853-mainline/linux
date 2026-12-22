@@ -1207,6 +1207,45 @@
 			power-domains = <&spm MT6853_POWER_DOMAIN_CAM_RAWB>;
 		};
 
+		imgsys1_clk: clock-controller@15020000 {
+			compatible = "mediatek,mt6853-imgsys1", "syscon";
+			reg = <0x0 0x15020000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_ISP>;
+			status = "disabled";
+		};
+
+		dip: isp@15021000 {
+			compatible = "mediatek,mt6853-dip";
+			reg = <0x0 0x15021000 0x0 0xc000>,
+			      <0x0 0x1502e000 0x0 0x1000>,
+			      <0x0 0x1582e000 0x0 0x1000>;
+			reg-names = "dip", "larb9", "larb11";
+			interrupts = <GIC_SPI 346 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&imgsys1_clk CLK_IMGSYS1_LARB9>,
+				 <&imgsys1_clk CLK_IMGSYS1_DIP>,
+				 <&imgsys1_clk CLK_IMGSYS1_GALS>,
+				 <&imgsys2_clk CLK_IMGSYS2_LARB9>,
+				 <&imgsys2_clk CLK_IMGSYS2_MSS>,
+				 <&imgsys2_clk CLK_IMGSYS2_MFB>,
+				 <&imgsys2_clk CLK_IMGSYS2_GALS>;
+			clock-names = "larb9", "dip", "gals", "larb11",
+				      "mss", "mfb", "gals2";
+			power-domains = <&spm MT6853_POWER_DOMAIN_ISP>,
+					<&spm MT6853_POWER_DOMAIN_ISP2>;
+			power-domain-names = "isp", "isp2";
+			mediatek,imgsys = <&imgsys1_clk>;
+			status = "disabled";
+		};
+
+		imgsys2_clk: clock-controller@15820000 {
+			compatible = "mediatek,mt6853-imgsys2", "syscon";
+			reg = <0x0 0x15820000 0x0 0x1000>;
+			#clock-cells = <1>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_ISP2>;
+			status = "disabled";
+		};
+
 		/*
 		 * ISP5.0 camera core.  The block has two views: the outer
 		 * control view at the base address and the inner ("active")
@@ -1259,6 +1298,16 @@
 				cam1_in_rear: endpoint@1 {
 					reg = <1>;
 					remote-endpoint = <&ov16a10_out_isp>;
+				};
+
+				cam1_in_gc02m1b: endpoint@2 {
+					reg = <2>;
+					remote-endpoint = <&gc02m1b_out_isp>;
+				};
+
+				cam1_in_gc02k0: endpoint@3 {
+					reg = <3>;
+					remote-endpoint = <&gc02k0_out_isp>;
 				};
 			};
 		};

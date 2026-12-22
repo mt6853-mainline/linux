@@ -72,6 +72,7 @@ static const struct dip_mode dip_modes[] = {
 struct dip_device {
 	struct device *dev;
 	struct dev_pm_domain_list *domains;
+	struct notifier_block isp_power;
 	struct clk_bulk_data *clocks;
 	int count;
 	struct regmap *img;
@@ -166,8 +167,54 @@ static int dip_runtime_suspend(struct device *dev)
 	writel(0, dip->regs + DIP_DMA_EN);
 	writel(0, dip->regs + DIP_DMA2_EN);
 	clk_bulk_disable_unprepare(dip->count, dip->clocks);
-	regmap_write(dip->img, IMGSYS_CG_CLR, IMGSYS_LARB9);
 	return 0;
+}
+
+static int dip_isp_power_event(struct notifier_block *nb, unsigned long event,
+			       void *data)
+{
+	struct dip_device *dip = container_of(nb, struct dip_device, isp_power);
+	int ret;
+
+	if (event != GENPD_NOTIFY_PRE_OFF)
+		return NOTIFY_DONE;
+
+	ret = regmap_write(dip->img, IMGSYS_CG_CLR, IMGSYS_LARB9);
+	return notifier_from_errno(ret);
+}
+
+static void dip_unregister_isp_notifier(void *data)
+{
+	dev_pm_genpd_remove_notifier(data);
+}
+
+static int dip_attach_domains(struct dip_device *dip)
+{
+	static const char * const names[] = { "isp", "isp2" };
+	const struct dev_pm_domain_attach_data domains = {
+		.pd_names = names,
+		.num_pd_names = ARRAY_SIZE(names),
+	};
+	struct device *isp;
+	int ret;
+
+	ret = devm_pm_domain_attach_list(dip->dev, &domains, &dip->domains);
+	if (ret != ARRAY_SIZE(names))
+		return ret < 0 ? ret : -ENODEV;
+
+	isp = dip->domains->pd_devs[0];
+	dip->isp_power.notifier_call = dip_isp_power_event;
+	ret = dev_pm_genpd_add_notifier(isp, &dip->isp_power);
+	if (ret)
+		return ret;
+	ret = devm_add_action_or_reset(dip->dev, dip_unregister_isp_notifier, isp);
+	if (ret)
+		return ret;
+
+	ret = pm_runtime_resume_and_get(isp);
+	if (ret)
+		return ret;
+	return pm_runtime_put_sync_suspend(isp);
 }
 
 static int dip_init_cq(struct dip_device *dip)
@@ -736,7 +783,7 @@ static int dip_probe(struct platform_device *pdev)
 	dip->img = syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,imgsys");
 	if (IS_ERR(dip->img))
 		return PTR_ERR(dip->img);
-	ret = devm_pm_domain_attach_list(dev, NULL, &dip->domains);
+	ret = dip_attach_domains(dip);
 	if (ret < 0)
 		return ret;
 	dip->count = devm_clk_bulk_get_all(dev, &dip->clocks);

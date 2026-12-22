@@ -92,6 +92,7 @@
 #define ISP5_CTL_MISC			0x00054
 #define ISP5_CTL_SW_CTL			0x0007c
 #define ISP5_CTL_FMT_SEL		0x00048
+#define ISP5_CTL_FMT_PIXEL_ID		GENMASK(1, 0)
 #define ISP5_CTL_RAW_INT_EN		0x00100
 #define ISP5_CTL_RAW_INT_STATUS		0x00104
 #define ISP5_CTL_RAW_INT2_EN		0x00110
@@ -1957,6 +1958,9 @@ static void mtk_isp5_hw_start(struct mtk_isp5 *isp)
 		if (profile->front_ctl_en_bad &&
 		    profile->isp_table[i].off == ISP5_CTL_EN)
 			val &= ~ISP5_CTL_EN_BAD_MASK;
+		if (profile->mbus_code == MEDIA_BUS_FMT_SBGGR10_1X10 &&
+		    profile->isp_table[i].off == ISP5_CTL_FMT_SEL)
+			val &= ~ISP5_CTL_FMT_PIXEL_ID;
 		writel(val, isp->base + profile->isp_table[i].off);
 	}
 

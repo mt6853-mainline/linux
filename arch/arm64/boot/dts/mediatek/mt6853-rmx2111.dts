@@ -1,0 +1,1481 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
+/*
+ * Device Tree Source for realme V5 (RMX2111 / MT6853 / Dimensity 720)
+ */
+
+/dts-v1/;
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/usb/pd.h>
+#include <dt-bindings/iio/adc/mediatek,mt6359-auxadc.h>
+#include <dt-bindings/media/video-interfaces.h>
+#include "mt6853.dtsi"
+#include "mt6359.dtsi"
+
+/ {
+	model = "realme V5 (RMX2111)";
+	compatible = "realme,rmx2111", "mediatek,mt6853";
+
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <5000000>;
+		voltage-min-design-microvolt = <3400000>;
+		voltage-max-design-microvolt = <4380000>;
+		energy-full-design-microwatt-hours = <19350000>;
+		/* OCV table derived from OPPO BLP805 battery profile (descending OCV in uV, cap %) */
+		ocv-capacity-table-0 =
+
+<4367800 100>,
+			<4355300 99>,
+			<4343400 98>,
+			<4332200 97>,
+			<4320500 96>,
+			<4308000 95>,
+			<4296400 94>,
+			<4284600 93>,
+			<4273000 92>,
+			<4261100 91>,
+			<4249200 90>,
+			<4237300 89>,
+			<4225700 88>,
+			<4213900 87>,
+			<4202300 86>,
+			<4190700 85>,
+			<4179500 84>,
+			<4168200 83>,
+			<4157000 82>,
+			<4145700 81>,
+			<4134800 80>,
+			<4123800 79>,
+			<4112900 78>,
+			<4102000 77>,
+			<4091400 76>,
+			<4081300 75>,
+			<4072300 74>,
+			<4063000 73>,
+			<4052800 72>,
+			<4042200 71>,
+			<4031300 70>,
+			<4020500 69>,
+			<4010600 68>,
+			<4001000 67>,
+			<3991700 66>,
+			<3982800 65>,
+			<3974400 64>,
+			<3967000 63>,
+			<3960200 62>,
+			<3951400 61>,
+			<3941700 60>,
+			<3930400 59>,
+			<3917300 58>,
+			<3904100 57>,
+			<3893300 56>,
+			<3884400 55>,
+			<3876800 54>,
+			<3870200 53>,
+			<3864200 52>,
+			<3858300 51>,
+			<3852500 50>,
+			<3847500 49>,
+			<3842500 48>,
+			<3837400 47>,
+			<3832800 46>,
+			<3828600 45>,
+			<3824400 44>,
+			<3820300 43>,
+			<3816400 42>,
+			<3812600 41>,
+			<3809100 40>,
+			<3805800 39>,
+			<3802500 38>,
+			<3799200 37>,
+			<3796100 36>,
+			<3793200 35>,
+			<3790300 34>,
+			<3787300 33>,
+			<3784400 32>,
+			<3781200 31>,
+			<3777100 30>,
+			<3772700 29>,
+			<3768300 28>,
+			<3764000 27>,
+			<3759600 26>,
+			<3755200 25>,
+			<3751300 24>,
+			<3747700 23>,
+			<3744300 22>,
+			<3740200 21>,
+			<3735300 20>,
+			<3729100 19>,
+			<3723000 18>,
+			<3717300 17>,
+			<3710400 16>,
+			<3701200 15>,
+			<3695900 14>,
+			<3694000 13>,
+			<3693000 12>,
+			<3691600 11>,
+			<3690000 10>,
+			<3687600 9>,
+			<3680600 8>,
+			<3654300 7>,
+			<3610500 6>,
+			<3552200 5>,
+			<3473100 4>,
+			<3353300 3>,
+			<3079300 2>,
+			<2894300 1>,
+			<2800000 0>;
+	};
+
+	vibrator {
+		compatible = "regulator-haptic";
+		haptic-supply = <&mt6359_vibr_ldo_reg>;
+		min-microvolt = <1200000>;
+		max-microvolt = <3300000>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&volume_down_pins>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pio 80 GPIO_ACTIVE_LOW>;
+			debounce-interval = <32>;
+			wakeup-source;
+		};
+	};
+
+	reg_vusb33: regulator-vusb33 {
+		compatible = "regulator-fixed";
+		regulator-name = "vusb33";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
+	};
+
+	chosen {
+		stdout-path = "serial0:921600n1";
+		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused";
+	};
+
+	panel_io: regulator-panel-io {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-io";
+		gpio = <&pio 41 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_enable_pins>;
+		regulator-boot-on;
+	};
+
+	panel_pos: regulator-panel-pos {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-bias-positive";
+		gpio = <&pio 137 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_bias_pos_pins>;
+		regulator-boot-on;
+	};
+
+	panel_neg: regulator-panel-neg {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-bias-negative";
+		gpio = <&pio 138 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_bias_neg_pins>;
+		regulator-boot-on;
+	};
+
+	aliases {
+		serial0 = &apuart0;
+		serial1 = &apuart1;
+		mmc0 = &mmc0;
+		mmc1 = &mmc1;
+		ufs0 = &ufshci;
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+		i2c3 = &i2c3;
+		i2c4 = &i2c4;
+		i2c5 = &i2c5;
+		i2c6 = &i2c6;
+		i2c7 = &i2c7;
+		i2c8 = &i2c8;
+		i2c9 = &i2c9;
+		spi0 = &spi0;
+		spi1 = &spi1;
+		spi2 = &spi2;
+		spi3 = &spi3;
+		spi4 = &spi4;
+		spi5 = &spi5;
+		spi6 = &spi6;
+		spi7 = &spi7;
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x2 0x00000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Arm Trusted Firmware (BL31) runtime memory */
+		atf_reserved: atf@4ce00000 {
+			reg = <0x0 0x4ce00000 0x0 0x200000>;
+			no-map;
+		};
+
+		/* MediaTek RAM console */
+		ram_console: ram-console@4d000000 {
+			reg = <0x0 0x4d000000 0x0 0x10000>;
+			no-map;
+		};
+
+		/* pstore / ramoops region matching stock Android layout */
+		ramoops: ramoops@4d010000 {
+			compatible = "ramoops";
+			reg = <0x0 0x4d010000 0x0 0xe0000>;
+			record-size = <0x1000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x1000>;
+			pmsg-size = <0x10000>;
+			no-map;
+		};
+
+		/* Mini RDUMP */
+		minirdump: minirdump@4d0f0000 {
+			reg = <0x0 0x4d0f0000 0x0 0x10000>;
+			no-map;
+		};
+
+		picachu_reserved: picachu@5ff00000 {
+			reg = <0x0 0x5ff00000 0x0 0x80000>;
+			no-map;
+		};
+
+		adsp_reserved: adsp@76000000 {
+			reg = <0x0 0x76000000 0x0 0xa20000>;
+			no-map;
+		};
+
+		spm_reserved: spm@77ff0000 {
+			reg = <0x0 0x77ff0000 0x0 0x10000>;
+			no-map;
+		};
+
+		/* LK framebuffer carveout */
+		fb_reserved: framebuffer@7a210000 {
+			reg = <0x0 0x7a210000 0x0 0x1df0000>;
+			no-map;
+		};
+
+		mcupm_reserved: mcupm@7c000000 {
+			reg = <0x0 0x7c000000 0x0 0x100000>;
+			no-map;
+		};
+
+		/* TrustZone / OP-TEE secure memory */
+		tee_reserved: tee@7c100000 {
+			reg = <0x0 0x7c100000 0x0 0x3b00000>;
+			no-map;
+		};
+
+		tee_secmem: tee-secmem@7fc00000 {
+			reg = <0x0 0x7fc00000 0x0 0x200000>;
+			no-map;
+		};
+
+		sspm_reserved: sspm@7feb0000 {
+			reg = <0x0 0x7feb0000 0x0 0x100000>;
+			no-map;
+		};
+
+		log_store: log-store@7ffbf000 {
+			reg = <0x0 0x7ffbf000 0x0 0x40000>;
+			no-map;
+		};
+
+		emi_mbist: emi-mbist@7ffff000 {
+			reg = <0x0 0x7ffff000 0x0 0x1000>;
+			no-map;
+		};
+
+		/* Cellular Modem (MD) shared memory */
+		ap_md_c_smem: md-smem@88000000 {
+			compatible = "mediatek,ap_md_c_smem";
+			reg = <0x0 0x88000000 0x0 0x5460000>;
+			no-map;
+		};
+
+		ap_md_nc_smem: md-nc-smem@8e000000 {
+			compatible = "mediatek,ap_md_nc_smem";
+			reg = <0x0 0x8e000000 0x0 0xb00000>;
+			no-map;
+		};
+
+		/* Android reserves this as reserve-memory-scp_share; CHRE/nanohub
+		 * uses it as the AP<->SCP shared DRAM.
+		 */
+		scp_share: scp-share@8f000000 {
+			compatible = "mediatek,reserve-memory-scp_share";
+			reg = <0x0 0x8f000000 0x0 0x300000>;
+			no-map;
+		};
+
+		scp_reserved: scp@97b00000 {
+			reg = <0x0 0x97b00000 0x0 0x500000>;
+			no-map;
+		};
+
+		vpu_reserved: vpu@b7e70000 {
+			reg = <0x0 0xb7e70000 0x0 0x1b90000>;
+			no-map;
+		};
+
+		/*
+		 * CAMSV capture DMA pool.  A 4608x2992 frame buffer in the
+		 * driver's 16-bit packed format is 27.5 MB; 4 buffers plus the
+		 * drop buffer need ~137 MB, more than the global CMA pool.
+		 * Export this 256 MB region as a device-specific CMA area
+		 * (reusable, no no-map) so that non-coherent cached MMAP
+		 * buffers - which are much faster for the software ISP than
+		 * uncached coherent memory - are allocated from it.
+		 */
+		cam0_cma: cam0-cma@64000000 {
+			compatible = "shared-dma-pool";
+			reusable;
+			reg = <0x0 0x64000000 0x0 0x10000000>;
+		};
+
+		/* CONNSYS Wi-Fi DMA pool */
+		wifi_mem: wifi-reserve-memory@be000000 {
+			compatible = "shared-dma-pool";
+			reg = <0x0 0xbe000000 0x0 0x600000>;
+			size = <0x0 0x600000>;
+			no-map;
+		};
+
+		/* CONNSYS MCU EMI firmware staging memory */
+		consys_mem: consys-reserve-memory@bf000000 {
+			reg = <0x0 0xbf000000 0x0 0x400000>;
+			no-map;
+		};
+
+		atf_log: atf-log@bfe00000 {
+			reg = <0x0 0xbfe00000 0x0 0x40000>;
+			no-map;
+		};
+
+		ccci_tag: ccci-tag@bff70000 {
+			compatible = "mediatek,ccci_tag_mem";
+			reg = <0x0 0xbff70000 0x0 0x10000>;
+			no-map;
+		};
+
+		atf_ramdump: atf-ramdump@bff80000 {
+			reg = <0x0 0xbff80000 0x0 0x80000>;
+			no-map;
+		};
+
+		md_usage1: md-usage@e0000000 {
+			compatible = "mediatek,md_mem_usage";
+			reg = <0x0 0xe0000000 0x0 0x2130000>;
+			no-map;
+		};
+
+		drdi_mem: drdi@e2130000 {
+			reg = <0x0 0xe2130000 0x0 0x320000>;
+			no-map;
+		};
+
+		md_usage2: md-usage@e2450000 {
+			compatible = "mediatek,md_mem_usage";
+			reg = <0x0 0xe2450000 0x0 0x10000>;
+			no-map;
+		};
+
+		md_usage3: md-usage@e3000000 {
+			compatible = "mediatek,md_mem_usage";
+			reg = <0x0 0xe3000000 0x0 0x150000>;
+			no-map;
+		};
+
+		md_usage4: md-usage@e4000000 {
+			compatible = "mediatek,md_mem_usage";
+			reg = <0x0 0xe4000000 0x0 0x78c0000>;
+			no-map;
+		};
+
+		md_usage5: md-usage@fb180000 {
+			compatible = "mediatek,md_mem_usage";
+			reg = <0x0 0xfb180000 0x0 0x2180000>;
+			no-map;
+		};
+
+		dpm_reserved: dpm@ffe60000 {
+			reg = <0x0 0xffe60000 0x0 0x190000>;
+			no-map;
+		};
+
+		/* DRAM controller calibration regions */
+		dramc_rk0: dramc@13ffff000 {
+			reg = <0x1 0x3ffff000 0x0 0x1000>;
+			no-map;
+		};
+
+		dramc_rk1: dramc@23ffff000 {
+			reg = <0x2 0x3ffff000 0x0 0x1000>;
+			no-map;
+		};
+	};
+
+	sound: sound {
+		compatible = "mediatek,mt6853-mt6359-sound";
+		mediatek,platform = <&afe>;
+		mediatek,accdet = <&pmic_accdet>;
+		audio-aux-devs = <&speaker_amp>;
+		pinctrl-names = "aud_clk_mosi_off",
+				"aud_clk_mosi_on",
+				"aud_dat_mosi_off",
+				"aud_dat_mosi_on",
+				"aud_dat_miso_off",
+				"aud_dat_miso_on",
+				"aud_dat_mosi_ch34_off",
+				"aud_dat_mosi_ch34_on",
+				"aud_dat_miso_ch34_off",
+				"aud_dat_miso_ch34_on";
+		pinctrl-0 = <&aud_clk_mosi_off_pins>;
+		pinctrl-1 = <&aud_clk_mosi_on_pins>;
+		pinctrl-2 = <&aud_dat_mosi_off_pins>;
+		pinctrl-3 = <&aud_dat_mosi_on_pins>;
+		pinctrl-4 = <&aud_dat_miso_off_pins>;
+		pinctrl-5 = <&aud_dat_miso_on_pins>;
+		pinctrl-6 = <&aud_dat_mosi_ch34_off_pins>;
+		pinctrl-7 = <&aud_dat_mosi_ch34_on_pins>;
+		pinctrl-8 = <&aud_dat_miso_ch34_off_pins>;
+		pinctrl-9 = <&aud_dat_miso_ch34_on_pins>;
+		status = "okay";
+	};
+};
+
+&apuart0 {
+	status = "okay";
+};
+
+&auxadc {
+	status = "okay";
+};
+
+&pwm {
+	status = "okay";
+};
+
+&watchdog {
+	status = "okay";
+};
+
+&u2phy {
+	status = "okay";
+};
+
+&u2port0 {
+	status = "okay";
+};
+
+&usb {
+	dr_mode = "otg";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
+	vbus-supply = <&otg_vbus_regulator>;
+	vusb33-supply = <&reg_vusb33>;
+	status = "okay";
+
+	port {
+		usb_role_sw: endpoint {
+			remote-endpoint = <&typec_con_hs>;
+		};
+	};
+};
+
+&usb_host {
+	vusb33-supply = <&reg_vusb33>;
+	status = "okay";
+};
+
+&pwrap {
+	status = "okay";
+};
+
+&pmic {
+	/* Stock wires the PMIC IRQ to EINT 118 (0x76). */
+	interrupt-parent = <&pio>;
+	interrupts = <118 IRQ_TYPE_LEVEL_HIGH>;
+
+	keys {
+		compatible = "mediatek,mt6359p-keys", "mediatek,mt6359-keys";
+
+		power {
+			linux,keycodes = <KEY_POWER>;
+			wakeup-source;
+		};
+
+		home {
+			linux,keycodes = <KEY_VOLUMEUP>;
+			wakeup-source;
+		};
+	};
+};
+
+&pio {
+	touch_spi_pins: touch-spi-pins {
+		pins-miso {
+			pinmux = <(MTK_PIN_NO(12) | 2)>;
+			input-enable;
+			drive-strength = <10>;
+		};
+
+		pins-output {
+			pinmux = <(MTK_PIN_NO(13) | 2)>,
+				 <(MTK_PIN_NO(97) | 2)>,
+				 <(MTK_PIN_NO(98) | 2)>;
+			/* Stock raw drive code 4, DRV_GRP4: (4 + 1) * 2 mA. */
+			drive-strength = <10>;
+		};
+	};
+
+	spi2_pins: spi2-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(24) | 1)>,
+				 <(MTK_PIN_NO(25) | 1)>,
+				 <(MTK_PIN_NO(26) | 1)>,
+				 <(MTK_PIN_NO(27) | 1)>;
+			drive-strength = <10>;
+		};
+
+		pins-miso {
+			pinmux = <(MTK_PIN_NO(27) | 1)>;
+			input-enable;
+		};
+	};
+
+	panel_enable_pins: panel-enable-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(41) | 0)>;
+			drive-strength = <10>;
+			output-high;
+		};
+	};
+
+	panel_bias_pos_pins: panel-bias-pos-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(137) | 0)>;
+			drive-strength = <10>;
+			output-high;
+		};
+	};
+
+	panel_bias_neg_pins: panel-bias-neg-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(138) | 0)>;
+			drive-strength = <10>;
+			output-high;
+		};
+	};
+
+	panel_reset_pins: panel-reset-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(86) | 0)>;
+			drive-strength = <10>;
+			output-high;
+		};
+	};
+
+	touch_irq_pins: touch-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(14) | 0)>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	touch_reset_pins: touch-reset-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(33) | 0)>;
+		};
+	};
+
+	mt6360_irq_pins: mt6360-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(10) | 0)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+
+	mt6360_pd_irq_pins: mt6360-pd-irq-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(9) | 0)>;
+			input-enable;
+			bias-pull-up;
+		};
+	};
+
+	i2c1_pins: i2c1-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(99) | 1)>,
+				 <(MTK_PIN_NO(100) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+
+	volume_down_pins: volume-down-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(80) | 0)>;
+			input-enable;
+			input-schmitt-enable;
+		};
+	};
+
+	i2c2_pins: i2c2-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(101) | 1)>,
+				 <(MTK_PIN_NO(102) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+
+	i2c4_pins: i2c4-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(105) | 1)>,
+				 <(MTK_PIN_NO(106) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+
+	/*
+	 * cam1 (front, IMX355): MCLK on GPIO52 (CMMCLK3), reset on GPIO60
+	 * (RESET_B, active low).  The sensor driver owns the reset GPIO.
+	 */
+	cam1_pins: cam1-pins {
+		pins-mclk {
+			pinmux = <(MTK_PIN_NO(52) | 1)>;
+		};
+
+		pins-rst {
+			pinmux = <(MTK_PIN_NO(60) | 0)>;
+		};
+	};
+
+	/*
+	 * cam0 (rear, OV16A10): MCLK on GPIO49 (CMMCLK0), reset on GPIO54
+	 * (active low, owned by the sensor driver), AVDD load-switch enable
+	 * on GPIO53.
+	 */
+	cam0_pins: cam0-pins {
+		pins-mclk {
+			pinmux = <(MTK_PIN_NO(49) | 1)>;
+		};
+
+		pins-rst {
+			pinmux = <(MTK_PIN_NO(54) | 0)>;
+		};
+	};
+
+	/* cam2 (rear aux, GC02M1B mono): MCLK GPIO50 (CMMCLK1 -> CAMTG2),
+	 * reset GPIO56 (active low). */
+	cam2_pins: cam2-pins {
+		pins-mclk {
+			pinmux = <(MTK_PIN_NO(50) | 1)>;
+			drive-strength = <4>;
+		};
+
+		pins-rst {
+			pinmux = <(MTK_PIN_NO(56) | 0)>;
+		};
+	};
+
+	/* cam3 (rear aux, GC02K0): MCLK GPIO51 (CMMCLK2 -> CAMTG3),
+	 * reset GPIO58 (active low). */
+	cam3_pins: cam3-pins {
+		pins-mclk {
+			pinmux = <(MTK_PIN_NO(51) | 1)>;
+		};
+
+		pins-rst {
+			pinmux = <(MTK_PIN_NO(58) | 0)>;
+		};
+	};
+
+	cam0_ldo_pins: cam0-ldo-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(53) | 0)>;
+			drive-strength = <10>;
+			output-high;
+		};
+	};
+
+	i2c8_pins: i2c8-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(113) | 1)>,
+				 <(MTK_PIN_NO(114) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+
+	i2c6_pins: i2c6-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(109) | 1)>,
+				 <(MTK_PIN_NO(110) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+
+	speaker_amp_pins: speaker-amp-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(139) | 0)>;
+			output-low;
+		};
+	};
+
+	msdc1_pins_default: msdc1-pins-default {
+		pins-clk {
+			pinmux = <(MTK_PIN_NO(125) | 1)>;
+			drive-strength = <6>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <(MTK_PIN_NO(126) | 1)>,
+				 <(MTK_PIN_NO(127) | 1)>,
+				 <(MTK_PIN_NO(128) | 1)>,
+				 <(MTK_PIN_NO(129) | 1)>,
+				 <(MTK_PIN_NO(130) | 1)>;
+			input-enable;
+			drive-strength = <6>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
+	aud_clk_mosi_off_pins: aud-clk-mosi-off-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(152) | 1)>,
+				 <(MTK_PIN_NO(153) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_clk_mosi_on_pins: aud-clk-mosi-on-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(152) | 1)>,
+				 <(MTK_PIN_NO(153) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_off_pins: aud-dat-mosi-off-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(154) | 1)>,
+				 <(MTK_PIN_NO(155) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_on_pins: aud-dat-mosi-on-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(154) | 1)>,
+				 <(MTK_PIN_NO(155) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso_off_pins: aud-dat-miso-off-pins {
+		pins-cmd1 {
+			pinmux = <(MTK_PIN_NO(159) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+
+		pins-cmd2 {
+			pinmux = <(MTK_PIN_NO(160) | 0)>;
+			input-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso_on_pins: aud-dat-miso-on-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(159) | 1)>,
+				 <(MTK_PIN_NO(160) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_mosi_ch34_off_pins: aud-dat-mosi-ch34-off-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(156) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_mosi_ch34_on_pins: aud-dat-mosi-ch34-on-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(156) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	aud_dat_miso_ch34_off_pins: aud-dat-miso-ch34-off-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(161) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	aud_dat_miso_ch34_on_pins: aud-dat-miso-ch34-on-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(161) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+};
+
+/*
+ * MT6359P Regulator Constraints for PECM30:
+ * Explicitly enforce Always-On and Boot-On on critical SoC power rails
+ * to prevent regulator core from turning them off during late init.
+ * Voltage limits are matched 1:1 against stock boot.dts.
+ */
+&mt6359_vcore_buck_reg {
+	regulator-min-microvolt = <506250>;
+	regulator-max-microvolt = <1300000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vrf12_ldo_reg {
+	regulator-always-on;
+};
+
+&mt6359_vproc2_buck_reg {
+	regulator-min-microvolt = <400000>;
+	regulator-max-microvolt = <1193750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vgpu11_buck_reg {
+	regulator-min-microvolt = <400000>;
+	regulator-max-microvolt = <1193750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vsram_proc1_ldo_reg {
+	regulator-min-microvolt = <500000>;
+	regulator-max-microvolt = <1293750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vsram_proc2_ldo_reg {
+	regulator-min-microvolt = <500000>;
+	regulator-max-microvolt = <1293750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vproc1_buck_reg {
+	regulator-min-microvolt = <400000>;
+	regulator-max-microvolt = <1193750>;
+	regulator-always-on;
+	regulator-boot-on;
+	regulator-coupled-with = <&mt6359_vsram_md_ldo_reg>;
+	regulator-coupled-max-spread = <6250>;
+};
+
+&mt6359_vsram_md_ldo_reg {
+	regulator-min-microvolt = <750000>;
+	regulator-max-microvolt = <831250>;
+	regulator-coupled-with = <&mt6359_vproc1_buck_reg>;
+	regulator-coupled-max-spread = <6250>;
+};
+
+&mt6359_vsram_others_ldo_reg {
+	regulator-min-microvolt = <500000>;
+	regulator-max-microvolt = <1293750>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_va09_ldo_reg {
+	regulator-min-microvolt = <800000>;
+	regulator-max-microvolt = <1200000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vbif28_ldo_reg {
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vemc_1_ldo_reg {
+	regulator-min-microvolt = <2500000>;
+	regulator-max-microvolt = <3300000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vufs_ldo_reg {
+	regulator-min-microvolt = <1700000>;
+	regulator-max-microvolt = <1900000>;
+	regulator-always-on;
+	regulator-boot-on;
+};
+
+&mt6359_vcn13_ldo_reg {
+	/* cam0 DVDD 1.2 V, cam1 (s5k4h7) DVDD 1.1 V. */
+	regulator-min-microvolt = <1100000>;
+	regulator-max-microvolt = <1300000>;
+};
+
+/*
+ * The CONNSYS rails are shared by the BT and Wi-Fi power votes.  Give the
+ * regulator core the stock 2.8-3.5 V range instead of inheriting whatever
+ * voltage LK happened to leave in the PMIC registers.
+ */
+&mt6359_vcn33_1_ldo_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <3500000>;
+};
+
+&mt6359_vcn33_2_ldo_reg {
+	regulator-min-microvolt = <2800000>;
+	regulator-max-microvolt = <3500000>;
+};
+
+&ufsphy {
+	status = "okay";
+};
+
+&ufshci {
+	vcc-supply = <&mt6359_vemc_1_ldo_reg>;
+	vccq2-supply = <&mt6359_vufs_ldo_reg>;
+	status = "okay";
+};
+
+&spmi {
+	status = "okay";
+
+	mt6315_3: pmic@3 {
+		compatible = "mediatek,mt6315-regulator";
+		reg = <0x3 0>;
+
+		regulators {
+			mt6315_3_vbuck1: vbuck1 {
+				regulator-name = "vproc_vpu";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			mt6315_3_vbuck3: vbuck3 {
+				regulator-name = "vproc_md";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+
+			mt6315_3_vbuck4: vbuck4 {
+				regulator-name = "vproc_gpu";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1193750>;
+				regulator-enable-ramp-delay = <256>;
+				regulator-allowed-modes = <0 1 2>;
+				regulator-always-on;
+				regulator-boot-on;
+			};
+		};
+	};
+};
+
+&spi4 {
+	/*
+	 * BOE NT36672C no-flash touchscreen, CS0, mode 0, max 9.6 MHz.
+	 * IRQ: GPIO14 falling edge; reset: GPIO33 active low.
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&touch_spi_pins>;
+	status = "okay";
+
+	touchscreen@0 {
+		compatible = "novatek,nt36672c-ts";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		/* Stock 25 source cycles at 109.2 MHz, rounded up. */
+		spi-cs-setup-delay-ns = <250>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_pins &touch_reset_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&pio 33 GPIO_ACTIVE_LOW>;
+		firmware-name = "tp/20611/FW_NF_NT36672C_JDI.img";
+		panel = <&panel>;
+		touchscreen-size-x = <1080>;
+		touchscreen-size-y = <2400>;
+		/* Rails currently inherited from LK; do not invent PMIC supplies. */
+		status = "okay";
+	};
+};
+
+&spi2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi2_pins>;
+	status = "okay";
+
+	imu@0 {
+		compatible = "st,lsm6dsm";
+		reg = <0>;
+		spi-max-frequency = <1000000>;
+		spi-cpol;
+		spi-cpha;
+		/* The stock board ties both sensor rails to the always-on 1.8 V
+		 * IO supply.  Model them explicitly so regulator_ignore_unused is
+		 * not needed to keep the IMU alive.
+		 */
+		vdd-supply = <&mt6359_vio18_ldo_reg>;
+		vddio-supply = <&mt6359_vio18_ldo_reg>;
+		interrupt-parent = <&pio>;
+		interrupts = <3 IRQ_TYPE_EDGE_RISING>;
+		/* Android odm/gsensor_2 uses direction=<7>.  Map the chip to
+		 * iio-sensor-proxy's gravity-vector convention:
+		 * x' = +y, y' = +x, z' = -z.
+		 */
+		mount-matrix = "0", "1", "0",
+			       "1", "0", "0",
+			       "0", "0", "-1";
+	};
+};
+
+/* Camera nodes disabled for initial RMX2111 bring-up (different sensors from PECM30). */
+&cam1 {
+	status = "disabled";
+	/delete-node/ port;
+};
+
+&i2c5 {
+	clock-frequency = <100000>;
+	status = "okay";
+
+	pmic@34 {
+		compatible = "mediatek,mt6360";
+		reg = <0x34>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mt6360_irq_pins>;
+		interrupt-parent = <&pio>;
+		interrupts = <10 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "IRQB";
+		interrupt-controller;
+		#interrupt-cells = <1>;
+		status = "okay";
+
+		mt6360_adc: adc {
+			compatible = "mediatek,mt6360-adc";
+			#io-channel-cells = <1>;
+		};
+
+		charger: charger {
+			compatible = "mediatek,mt6360-chg";
+			richtek,vinovp-microvolt = <14500000>;
+			richtek,charge-current-microamp = <2000000>;
+			richtek,sdp-input-current-microamp = <500000>;
+			richtek,cdp-input-current-microamp = <1500000>;
+			richtek,dcp-input-current-microamp = <1500000>;
+			richtek,mivr-microvolt = <4400000>;
+			richtek,eoc-current-microamp = <150000>;
+			richtek,precharge-current-microamp = <200000>;
+			monitored-battery = <&battery>;
+			io-channels = <&pmic_adc MT6359_AUXADC_VBAT>,
+				      <&pmic_adc MT6359_AUXADC_IBAT>,
+				      <&pmic_adc MT6359_AUXADC_BAT_TEMP>;
+			io-channel-names = "vbat", "ibat", "temp";
+
+			otg_vbus_regulator: usb-otg-vbus-regulator {
+				regulator-name = "usb-otg-vbus";
+				regulator-min-microvolt = <5000000>;
+				regulator-max-microvolt = <5000000>;
+			};
+		};
+
+		tcpc: tcpc {
+			compatible = "mediatek,mt6360-tcpc";
+			pinctrl-names = "default";
+			pinctrl-0 = <&mt6360_pd_irq_pins>;
+			interrupt-parent = <&pio>;
+			interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
+			interrupt-names = "PD_IRQB";
+			status = "okay";
+
+			connector {
+				compatible = "usb-c-connector";
+				label = "USB-C";
+				data-role = "dual";
+				power-role = "dual";
+				try-power-role = "sink";
+				op-sink-microwatt = <18000000>;
+
+				source-pdos = <PDO_FIXED(5000, 1000,
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_DATA_SWAP)>;
+				sink-pdos = <PDO_FIXED(5000, 3000,
+							 PDO_FIXED_DUAL_ROLE |
+							 PDO_FIXED_DATA_SWAP |
+							 PDO_FIXED_HIGHER_CAP)
+					     PDO_FIXED(9000, 2000, 0)>;
+
+				ports {
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					port@0 {
+						reg = <0>;
+						typec_con_hs: endpoint {
+							remote-endpoint = <&usb_role_sw>;
+						};
+					};
+				};
+			};
+		};
+
+		led {
+			compatible = "mediatek,mt6360-led";
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			led@4 {
+				reg = <4>;
+				color = <LED_COLOR_ID_WHITE>;
+				function = LED_FUNCTION_FLASH;
+				led-max-microamp = <37500>;
+				flash-max-microamp = <750000>;
+				flash-max-timeout-us = <1248000>;
+			};
+
+			led@5 {
+				reg = <5>;
+				color = <LED_COLOR_ID_WHITE>;
+				function = LED_FUNCTION_FLASH;
+				led-max-microamp = <37500>;
+				flash-max-timeout-us = <1248000>;
+			};
+		};
+
+		regulator {
+			compatible = "mediatek,mt6360-regulator";
+			buck1 {
+				regulator-name = "VMDLA";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1300000>;
+				regulator-always-on;
+			};
+
+			buck2 {
+				regulator-name = "VDRAM1";
+				regulator-min-microvolt = <300000>;
+				regulator-max-microvolt = <1300000>;
+			};
+
+			ldo6 {
+				regulator-name = "VMDDR";
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-always-on;
+			};
+
+			ldo7 {
+				regulator-name = "VDRAM2";
+				regulator-min-microvolt = <500000>;
+				regulator-max-microvolt = <2100000>;
+				regulator-always-on;
+			};
+
+			ldo1 {
+				regulator-name = "VFP";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			mt6360_ldo2: ldo2 {
+				regulator-name = "VTP";
+				/* Shared camera AVDD (IMX355/GC02M1B/GC02K0): 2.8 V. */
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			mt6360_ldo3: ldo3 {
+				regulator-name = "VMC";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+				regulator-always-on;
+			};
+
+			mt6360_ldo5: ldo5 {
+				regulator-name = "VMCH";
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <3600000>;
+			};
+		};
+	};
+};
+
+&i2c6 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c6_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	speaker_amp: aw87339@58 {
+		compatible = "awinic,aw87339", "awinic,aw87339_pa_spk";
+		reg = <0x58>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&speaker_amp_pins>;
+		reset-gpios = <&pio 139 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Speaker Amp";
+		status = "okay";
+	};
+};
+
+&audsys {
+	status = "okay";
+};
+
+&afe {
+	status = "okay";
+};
+
+&i2c7 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&keypad {
+	/* PECM30 uses PMIC keys and GPIO80, not the keypad matrix. */
+	status = "disabled";
+};
+
+&mmc1 {
+	pinctrl-names = "default", "state_uhs";
+	pinctrl-0 = <&msdc1_pins_default>;
+	pinctrl-1 = <&msdc1_pins_default>;
+	bus-width = <4>;
+	max-frequency = <25000000>;
+	no-1-8-v;
+	vmmc-supply = <&mt6360_ldo5>;
+	vqmmc-supply = <&mt6360_ldo3>;
+	no-mmc;
+	no-sdio;
+	status = "okay";
+};
+
+&apmixedsys {
+	status = "okay";
+};
+
+&topckgen {
+	status = "okay";
+};
+
+&mfgcfg {
+	status = "okay";
+};
+
+&mfg0 {
+	domain-supply = <&mt6359_vproc1_buck_reg>;
+};
+
+&mfg1 {
+	domain-supply = <&mt6359_vsram_md_ldo_reg>;
+};
+
+&gpu {
+	mali-supply = <&mt6359_vproc1_buck_reg>;
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel: panel@0 {
+		compatible = "realme,rmx2111-jdi-nt36672c";
+		reg = <0>;
+		reset-gpios = <&pio 86 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&panel_reset_pins>;
+		vddio-supply = <&panel_io>;
+		vsp-supply = <&panel_pos>;
+		vsn-supply = <&panel_neg>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+};
+
+&dsi0_out {
+	remote-endpoint = <&panel_in>;
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&mmsys {
+	status = "okay";
+};
+
+&mutex {
+	status = "okay";
+};
+
+&ovl0 {
+	status = "okay";
+};
+
+&ovl_2l0 {
+	status = "disabled";
+};
+
+&rdma0 {
+	status = "okay";
+};
+
+&color0 {
+	status = "okay";
+};
+
+&ccorr0 {
+	status = "okay";
+};
+
+&ccorr1 {
+	status = "okay";
+};
+
+&aal0 {
+	status = "okay";
+};
+
+&gamma0 {
+	status = "okay";
+};
+
+&postmask0 {
+	status = "okay";
+};
+
+&dither0 {
+	status = "okay";
+};
+
+&dsc0 {
+	status = "okay";
+};
+
+&consys {
+	memory-region = <&consys_mem>;
+	vcn18-supply = <&mt6359_vcn18_ldo_reg>;
+	vcn13-supply = <&mt6359_vcn13_ldo_reg>;
+	vcn33_1-supply = <&mt6359_vcn33_1_ldo_reg>;
+	vcn33_2-supply = <&mt6359_vcn33_2_ldo_reg>;
+	status = "okay";
+};
+
+&btif {
+	status = "okay";
+
+	bluetooth {
+		compatible = "mediatek,mt6853-bluetooth", "mediatek,mt7622-bluetooth";
+		clocks = <&clk26m>;
+		clock-names = "ref";
+	};
+};
+
+&wifi {
+	status = "okay";
+};
+
+&mt6359codec {
+	/* PECM30 microphones are ECM parts that need the DCC front end. */
+	mediatek,mic-type-0 = <3>;
+	mediatek,mic-type-1 = <3>;
+	mediatek,mic-type-2 = <3>;
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_pins>;
+	/* STK33502 NACKs every transfer at 400 kHz; the vendor bus runs at 100 kHz. */
+	clock-frequency = <100000>;
+	status = "okay";
+
+	magnetometer@30 {
+		compatible = "memsic,mmc5603";
+		reg = <0x30>;
+		/* Android odm/msensor_2 uses direction=<3>:
+		 * x' = -y, y' = +x, z' = +z.
+		 */
+		mount-matrix = "0", "-1", "0",
+			       "1", "0", "0",
+			       "0", "0", "1";
+		/* Hard-iron centre from a full 360-degree yaw sweep. */
+		memsic,hard-iron-offset = <(-21080) 118 0>;
+	};
+
+	light-sensor@46 {
+		compatible = "sensortek,stk33502";
+		reg = <0x46>;
+		interrupt-parent = <&pio>;
+		interrupts = <11 IRQ_TYPE_EDGE_FALLING>;
+	};
+};

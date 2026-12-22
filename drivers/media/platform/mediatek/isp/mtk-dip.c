@@ -198,6 +198,10 @@ static void dip_tone_tables(void __iomem *regs)
 		0, 107, 176, 248, 325, 424, 544, 672, 816, 1008, 1248, 1536,
 		1920, 2176, 2368, 2624, 2880, 3040, 3200, 3328, 3456, 3632, 3776, 3968, 4095
 	};
+	static const u16 srgb[] = {
+		0, 135, 199, 245, 284, 317, 346, 373, 398, 442, 481, 517,
+		550, 609, 661, 709, 753, 793, 831, 867, 901, 934, 965, 995, 1023
+	};
 	unsigned int index, slot, frac;
 	u32 value;
 
@@ -206,6 +210,7 @@ static void dip_tone_tables(void __iomem *regs)
 		frac = index % 8;
 		value = (gamma[slot] * (8 - frac) + gamma[slot + 1] * frac) / 8;
 		writel(value * 0x100401, regs + DIP_GGM1 + index * 4);
+		value = (srgb[slot] * (8 - frac) + srgb[slot + 1] * frac) / 8;
 		writel(value * 0x100401, regs + DIP_GGM3 + index * 4);
 		value = (inverse[slot] * (8 - frac) + inverse[slot + 1] * frac) / 8;
 		writel(value * 0x10001, regs + DIP_IGGM + index * 4);

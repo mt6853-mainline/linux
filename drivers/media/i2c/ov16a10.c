@@ -2,8 +2,8 @@
 /*
  * OmniVision OV16A10 16 MP MIPI CSI-2 sensor driver.
  *
- * PECM30 main (rear) camera.  Bring-up driver: a single 4608x2992 mode
- * (the vendor "slim_video" register table, 4-lane MIPI), software
+ * PECM30 main (rear) camera.  4608x2992 and 4608x3456 modes
+ * (vendor "slim_video" and "capture", 4-lane MIPI), software
  * exposure / analogue gain through V4L2 controls.
  *
  * The register tables are taken from the OPPO vendor driver
@@ -64,7 +64,17 @@
 
 #define OV16A10_WIDTH			4608
 #define OV16A10_HEIGHT			2992
-#define OV16A10_VBLANK_DEFAULT		928	/* VTS 3920 (slim_video) */
+#define OV16A10_FULL_HEIGHT		3456
+#define OV16A10_BIN_HEIGHT		(OV16A10_FULL_HEIGHT / 2)
+#define OV16A10_REG_HEIGHT		CCI_REG16(0x380a)
+#define OV16A10_PREVIEW_VTS		3920
+#define OV16A10_STILL_VTS		(2 * OV16A10_PREVIEW_VTS)
+
+static const struct v4l2_area ov16a10_sizes[] = {
+	{ OV16A10_WIDTH, OV16A10_HEIGHT },
+	{ OV16A10_WIDTH, OV16A10_FULL_HEIGHT },
+	{ OV16A10_WIDTH / 2, OV16A10_BIN_HEIGHT },
+};
 
 struct ov16a10 {
 	struct v4l2_subdev sd;
@@ -83,7 +93,8 @@ struct ov16a10 {
 	struct clk *xclk;
 	struct regulator_bulk_data supplies[3];
 	struct gpio_desc *reset;
-	struct mutex lock;	/* protects start/stop streaming */
+	unsigned int height;
+	bool initialized;
 	bool streaming;
 };
 
@@ -826,9 +837,33 @@ static const struct cci_reg_sequence ov16a10_slim_regs[] = {
 	{ CCI_REG8(0x5005), 0x40 },
 	{ CCI_REG8(0x5038), 0x40 },
 	{ CCI_REG8(0x5bd0), 0x41 },
-	{ CCI_REG8(0x0100), 0x01 },
 };
 
+static const struct cci_reg_sequence ov16a10_unbinned_delta[] = {
+	{ CCI_REG8(0x0305), 0x88 },
+	{ CCI_REG8(0x4837), 0x0a },
+	{ CCI_REG8(0x37d0), 0x02 },
+	{ CCI_REG16(0x3808), OV16A10_WIDTH },
+	{ CCI_REG8(0x3822), 0x00 },
+	{ CCI_REG8(0x4017), 0x04 },
+	{ CCI_REG8(0x4018), 0x0b },
+	{ CCI_REG8(0x5000), 0x0b },
+	{ CCI_REG8(0x5002), 0x57 },
+	{ CCI_REG8(0x5820), 0xc5 },
+};
+
+static const struct cci_reg_sequence ov16a10_custom3_delta[] = {
+	{ CCI_REG8(0x0305), 0x6b },
+	{ CCI_REG8(0x4837), 0x0b },
+	{ CCI_REG8(0x37d0), 0x01 },
+	{ CCI_REG16(0x3808), OV16A10_WIDTH / 2 },
+	{ CCI_REG8(0x3822), 0x11 },
+	{ CCI_REG8(0x4017), 0x00 },
+	{ CCI_REG8(0x4018), 0x07 },
+	{ CCI_REG8(0x5000), 0x2b },
+	{ CCI_REG8(0x5002), 0x17 },
+	{ CCI_REG8(0x5820), 0xc3 },
+};
 
 #define to_ov16a10(__sd) container_of(__sd, struct ov16a10, sd)
 
@@ -853,7 +888,7 @@ static int ov16a10_set_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_VBLANK:
-		max = OV16A10_HEIGHT + ctrl->val - OV16A10_EXPOSURE_MARGIN;
+		max = ov->height + ctrl->val - OV16A10_EXPOSURE_MARGIN;
 		__v4l2_ctrl_modify_range(ov->exposure,
 					 ov->exposure->minimum, max, 1,
 					 min_t(s64, ov->exposure->val, max));
@@ -878,7 +913,7 @@ static int ov16a10_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_VBLANK:
 		ret = cci_write(ov->regmap, OV16A10_REG_VTS,
-				(OV16A10_HEIGHT + ctrl->val) & ~1, NULL);
+				(ov->height + ctrl->val) & ~1, NULL);
 		break;
 	default:
 		ret = -EINVAL;
@@ -896,7 +931,7 @@ static const struct v4l2_ctrl_ops ov16a10_ctrl_ops = {
 static int ov16a10_init_controls(struct ov16a10 *ov)
 {
 	struct v4l2_ctrl_handler *hdlr = &ov->ctrl_handler;
-	s64 vblank_def = OV16A10_VBLANK_DEFAULT;
+	s64 vblank_def = OV16A10_PREVIEW_VTS - OV16A10_HEIGHT;
 	s64 exp_max;
 	int ret;
 
@@ -948,10 +983,19 @@ static int ov16a10_start_streaming(struct ov16a10 *ov)
 {
 	int ret = 0;
 
-	cci_multi_reg_write(ov->regmap, ov16a10_init_regs,
-			    ARRAY_SIZE(ov16a10_init_regs), &ret);
-	cci_multi_reg_write(ov->regmap, ov16a10_slim_regs,
-			    ARRAY_SIZE(ov16a10_slim_regs), &ret);
+	if (!ov->initialized) {
+		cci_multi_reg_write(ov->regmap, ov16a10_init_regs,
+				    ARRAY_SIZE(ov16a10_init_regs), &ret);
+		cci_multi_reg_write(ov->regmap, ov16a10_slim_regs,
+				    ARRAY_SIZE(ov16a10_slim_regs), &ret);
+	} else if (ov->height != OV16A10_BIN_HEIGHT) {
+		cci_multi_reg_write(ov->regmap, ov16a10_unbinned_delta,
+				    ARRAY_SIZE(ov16a10_unbinned_delta), &ret);
+	}
+	if (ov->height == OV16A10_BIN_HEIGHT)
+		cci_multi_reg_write(ov->regmap, ov16a10_custom3_delta,
+				    ARRAY_SIZE(ov16a10_custom3_delta), &ret);
+	cci_write(ov->regmap, OV16A10_REG_HEIGHT, ov->height, &ret);
 	cci_write(ov->regmap, OV16A10_REG_MODE_SELECT, OV16A10_MODE_STANDBY,
 		  &ret);
 	cci_write(ov->regmap, OV16A10_REG_DIG_GAIN_H, 0x01, &ret);
@@ -975,24 +1019,27 @@ static int ov16a10_set_stream(struct v4l2_subdev *sd, int enable)
 	struct ov16a10 *ov = to_ov16a10(sd);
 	int ret = 0;
 
-	mutex_lock(&ov->lock);
+	mutex_lock(ov->ctrl_handler.lock);
 	if (enable) {
 		ret = pm_runtime_resume_and_get(ov->dev);
 		if (ret < 0)
 			goto out;
 		ret = ov16a10_start_streaming(ov);
+		ov->initialized = !ret;
 		if (ret) {
 			pm_runtime_put_autosuspend(ov->dev);
 			goto out;
 		}
 		ov->streaming = true;
 	} else {
-		ov16a10_stop_streaming(ov);
+		ret = ov16a10_stop_streaming(ov);
+		if (ret)
+			ov->initialized = false;
 		ov->streaming = false;
 		pm_runtime_put_autosuspend(ov->dev);
 	}
 out:
-	mutex_unlock(&ov->lock);
+	mutex_unlock(ov->ctrl_handler.lock);
 	return ret;
 }
 
@@ -1029,6 +1076,7 @@ static int ov16a10_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct ov16a10 *ov = to_ov16a10(sd);
 
+	ov->initialized = false;
 	gpiod_set_value_cansleep(ov->reset, 1);
 	clk_disable_unprepare(ov->xclk);
 	regulator_bulk_disable(ARRAY_SIZE(ov16a10_supplies), ov->supplies);
@@ -1052,12 +1100,12 @@ static int ov16a10_enum_frame_size(struct v4l2_subdev *sd,
 				   struct v4l2_subdev_state *sd_state,
 				   struct v4l2_subdev_frame_size_enum *fse)
 {
-	if (fse->index > 0)
+	if (fse->index >= ARRAY_SIZE(ov16a10_sizes) || fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
 		return -EINVAL;
-	fse->min_width = OV16A10_WIDTH;
-	fse->max_width = OV16A10_WIDTH;
-	fse->min_height = OV16A10_HEIGHT;
-	fse->max_height = OV16A10_HEIGHT;
+	fse->min_width = ov16a10_sizes[fse->index].width;
+	fse->max_width = fse->min_width;
+	fse->min_height = ov16a10_sizes[fse->index].height;
+	fse->max_height = fse->min_height;
 	return 0;
 }
 
@@ -1066,12 +1114,34 @@ static int ov16a10_set_pad_format(struct v4l2_subdev *sd,
 				  struct v4l2_subdev_format *fmt)
 {
 	struct v4l2_mbus_framefmt *framefmt;
+	struct ov16a10 *ov = to_ov16a10(sd);
+	const struct v4l2_area *size;
+	unsigned int height;
 
 	if (fmt->pad != 0)
 		return -EINVAL;
 
-	fmt->format.width = OV16A10_WIDTH;
-	fmt->format.height = OV16A10_HEIGHT;
+	size = v4l2_find_nearest_size(ov16a10_sizes, ARRAY_SIZE(ov16a10_sizes),
+				      width, height, fmt->format.width, fmt->format.height);
+	height = size->height;
+	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE && height != ov->height) {
+		unsigned int vts = height == OV16A10_FULL_HEIGHT ?
+				   OV16A10_STILL_VTS : OV16A10_PREVIEW_VTS;
+		int ret;
+
+		if (ov->streaming)
+			return -EBUSY;
+		ov->height = height;
+		ret = __v4l2_ctrl_modify_range(ov->vblank, 8,
+					       OV16A10_VTS_MAX - height, 1, vts - height);
+		if (ret)
+			return ret;
+		ret = __v4l2_ctrl_s_ctrl(ov->vblank, vts - height);
+		if (ret)
+			return ret;
+	}
+	fmt->format.width = size->width;
+	fmt->format.height = height;
 	fmt->format.field = V4L2_FIELD_NONE;
 	if (fmt->format.code != MEDIA_BUS_FMT_SBGGR10_1X10 &&
 	    fmt->format.code != MEDIA_BUS_FMT_SRGGB10_1X10)
@@ -1109,14 +1179,19 @@ static int ov16a10_get_selection(struct v4l2_subdev *sd,
 	case V4L2_SEL_TGT_CROP_DEFAULT:
 		sel->r = (struct v4l2_rect) { 24, 20, 4608, 3456 };
 		return 0;
-	case V4L2_SEL_TGT_CROP:
+	case V4L2_SEL_TGT_CROP: {
+		unsigned int height = v4l2_subdev_state_get_format(sd_state, 0)->height;
+
+		if (height == OV16A10_BIN_HEIGHT)
+			height = OV16A10_FULL_HEIGHT;
 		sel->r = (struct v4l2_rect) {
 			.left = 24,
-			.top = 252,
+			.top = 20 + (OV16A10_FULL_HEIGHT - height) / 2,
 			.width = OV16A10_WIDTH,
-			.height = OV16A10_HEIGHT,
+			.height = height,
 		};
 		return 0;
+	}
 	default:
 		return -EINVAL;
 	}
@@ -1186,7 +1261,7 @@ static int ov16a10_probe(struct i2c_client *client)
 	if (ret)
 		return ret;
 
-	mutex_init(&ov->lock);
+	ov->height = OV16A10_HEIGHT;
 
 	ret = ov16a10_power_on(dev);
 	if (ret)

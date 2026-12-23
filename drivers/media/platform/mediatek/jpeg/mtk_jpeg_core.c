@@ -7,12 +7,15 @@
  */
 
 #include <linux/clk.h>
+#include <linux/dma-mapping.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/of_platform.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
@@ -175,8 +178,9 @@ static int mtk_jpeg_enc_ctrls_setup(struct mtk_jpeg_ctx *ctx)
 			  1, 0);
 	v4l2_ctrl_new_std(handler, ops, V4L2_CID_JPEG_COMPRESSION_QUALITY, 48,
 			  100, 1, 90);
-	v4l2_ctrl_new_std(handler, ops, V4L2_CID_JPEG_ACTIVE_MARKER, 0,
-			  V4L2_JPEG_ACTIVE_MARKER_APP1, 0, 0);
+	if (!ctx->jpeg->larb)
+		v4l2_ctrl_new_std(handler, ops, V4L2_CID_JPEG_ACTIVE_MARKER, 0,
+				  V4L2_JPEG_ACTIVE_MARKER_APP1, 0, 0);
 
 	if (handler->error) {
 		v4l2_ctrl_handler_free(&ctx->ctrl_hdl);
@@ -398,6 +402,15 @@ static int mtk_jpeg_try_fmt_vid_out_mplane(struct file *file, void *priv,
 		return 0;
 	}
 
+	if (jpeg->larb) {
+		struct v4l2_pix_format_mplane *pix = &f->fmt.pix_mp;
+
+		pix->width = ALIGN(clamp(pix->width, MTK_JPEG_MIN_WIDTH, 8192U),
+				   BIT(fmt->h_align));
+		pix->height = ALIGN(clamp(pix->height, MTK_JPEG_MIN_HEIGHT, 8192U),
+				    BIT(fmt->v_align));
+	}
+
 	return mtk_jpeg_try_fmt_mplane(&f->fmt.pix_mp, fmt);
 }
 
@@ -568,6 +581,8 @@ static int mtk_jpeg_enc_s_selection(struct file *file, void *priv,
 	case V4L2_SEL_TGT_CROP:
 		s->r.left = 0;
 		s->r.top = 0;
+		if (ctx->jpeg->larb && (!s->r.width || !s->r.height))
+			return -EINVAL;
 		s->r.width = min(s->r.width, ctx->out_q.pix_mp.width);
 		s->r.height = min(s->r.height, ctx->out_q.pix_mp.height);
 		ctx->out_q.enc_crop_rect = s->r;
@@ -709,13 +724,29 @@ static int mtk_jpeg_buf_prepare(struct vb2_buffer *vb)
 		return -EINVAL;
 
 	for (i = 0; i < q_data->fmt->colplanes; i++) {
+		u32 offset = ctx->jpeg->larb ? vb->planes[i].data_offset : 0;
+
 		plane_fmt = q_data->pix_mp.plane_fmt[i];
+		if (ctx->jpeg->larb) {
+			dma_addr_t addr = vb2_dma_contig_plane_dma_addr(vb, i);
+			unsigned long length = vb2_plane_size(vb, i);
+
+			if (vb->planes[i].dbuf_duplicated)
+				length = min(length, vb2_plane_size(vb, 0));
+			if (offset > length || plane_fmt.sizeimage > length - offset ||
+			    !IS_ALIGNED(addr + offset, 16))
+				return -EINVAL;
+			if (offset && (!V4L2_TYPE_IS_OUTPUT(vb->type) || i != 1 ||
+				       offset != q_data->pix_mp.plane_fmt[0].sizeimage ||
+				       vb2_get_plane_payload(vb, i) < offset + plane_fmt.sizeimage))
+				return -EINVAL;
+		}
 		if (ctx->enable_exif &&
 		    q_data->fmt->fourcc == V4L2_PIX_FMT_JPEG)
 			vb2_set_plane_payload(vb, i, plane_fmt.sizeimage +
 					      MTK_JPEG_MAX_EXIF_SIZE);
 		else
-			vb2_set_plane_payload(vb, i,  plane_fmt.sizeimage);
+			vb2_set_plane_payload(vb, i, offset + plane_fmt.sizeimage);
 	}
 
 	return 0;
@@ -1094,20 +1125,28 @@ static int mtk_jpeg_queue_init(void *priv, struct vb2_queue *src_vq,
 	return ret;
 }
 
-static void mtk_jpeg_clk_on(struct mtk_jpeg_dev *jpeg)
+static int mt6853_jpeg_init_larb(void __iomem *larb)
 {
+	static const u8 outstanding[] = { 4, 4, 1, 4 };
+	unsigned int port;
+	u32 val;
 	int ret;
 
-	ret = clk_bulk_prepare_enable(jpeg->variant->num_clks,
-				      jpeg->variant->clks);
+	writel(readl(larb + 0xc) & ~BIT(0), larb + 0xc);
+	ret = readl_poll_timeout(larb + 0xc, val, !(val & BIT(16)), 10, 10000);
 	if (ret)
-		dev_err(jpeg->dev, "Failed to open jpeg clk: %d\n", ret);
-}
+		return ret;
 
-static void mtk_jpeg_clk_off(struct mtk_jpeg_dev *jpeg)
-{
-	clk_bulk_disable_unprepare(jpeg->variant->num_clks,
-				   jpeg->variant->clks);
+	for (port = 0; port < ARRAY_SIZE(outstanding); port++) {
+		unsigned int offset = (9 + port) * 4;
+
+		writel(outstanding[port], larb + 0x200 + offset);
+		val = readl(larb + 0x380 + offset);
+		writel((val & ~GENMASK(8, 4) & ~BIT(0)) | BIT(5),
+		       larb + 0x380 + offset);
+	}
+
+	return 0;
 }
 
 static void mtk_jpeg_set_default_params(struct mtk_jpeg_ctx *ctx)
@@ -1127,6 +1166,8 @@ static void mtk_jpeg_set_default_params(struct mtk_jpeg_ctx *ctx)
 				      MTK_JPEG_FMT_FLAG_OUTPUT);
 	q->pix_mp.width = MTK_JPEG_MIN_WIDTH;
 	q->pix_mp.height = MTK_JPEG_MIN_HEIGHT;
+	q->enc_crop_rect.width = q->pix_mp.width;
+	q->enc_crop_rect.height = q->pix_mp.height;
 	mtk_jpeg_try_fmt_mplane(&q->pix_mp, q->fmt);
 
 	q = &ctx->cap_q;
@@ -1273,15 +1314,26 @@ static int mtk_jpeg_single_core_init(struct platform_device *pdev,
 		return ret;
 	}
 
-	ret = devm_clk_bulk_get(jpeg->dev,
-				jpeg->variant->num_clks,
-				jpeg->variant->clks);
-	if (ret) {
-		dev_err(&pdev->dev, "Failed to init clk\n");
-		return ret;
+	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6853-jpgenc")) {
+		jpeg->larb = devm_platform_ioremap_resource_byname(pdev, "larb7");
+		if (IS_ERR(jpeg->larb))
+			return PTR_ERR(jpeg->larb);
+		ret = dma_set_mask_and_coherent(jpeg->dev, DMA_BIT_MASK(32));
+		if (ret)
+			return ret;
+		ret = devm_of_reserved_mem_device_init(jpeg->dev);
+		if (ret)
+			return ret;
+		ret = devm_clk_bulk_get_all(jpeg->dev, &jpeg->clks);
+		if (ret != 3)
+			return ret < 0 ? ret : -EINVAL;
+		jpeg->num_clks = ret;
+		return 0;
 	}
 
-	return 0;
+	jpeg->num_clks = jpeg->variant->num_clks;
+	jpeg->clks = jpeg->variant->clks;
+	return devm_clk_bulk_get(jpeg->dev, jpeg->num_clks, jpeg->clks);
 }
 
 static void mtk_jpeg_destroy_workqueue(void *data)
@@ -1315,10 +1367,8 @@ static int mtk_jpeg_probe(struct platform_device *pdev)
 
 	if (!jpeg->variant->multi_core) {
 		ret = mtk_jpeg_single_core_init(pdev, jpeg);
-		if (ret) {
-			v4l2_err(&jpeg->v4l2_dev, "mtk_jpeg_single_core_init failed.");
-			return -EINVAL;
-		}
+		if (ret)
+			return dev_err_probe(jpeg->dev, ret, "Single core init failed\n");
 	} else {
 		init_waitqueue_head(&jpeg->hw_wq);
 
@@ -1413,7 +1463,7 @@ static __maybe_unused int mtk_jpeg_pm_suspend(struct device *dev)
 {
 	struct mtk_jpeg_dev *jpeg = dev_get_drvdata(dev);
 
-	mtk_jpeg_clk_off(jpeg);
+	clk_bulk_disable_unprepare(jpeg->num_clks, jpeg->clks);
 
 	return 0;
 }
@@ -1421,10 +1471,16 @@ static __maybe_unused int mtk_jpeg_pm_suspend(struct device *dev)
 static __maybe_unused int mtk_jpeg_pm_resume(struct device *dev)
 {
 	struct mtk_jpeg_dev *jpeg = dev_get_drvdata(dev);
+	int ret;
 
-	mtk_jpeg_clk_on(jpeg);
+	ret = clk_bulk_prepare_enable(jpeg->num_clks, jpeg->clks);
+	if (ret || !jpeg->larb)
+		return ret;
 
-	return 0;
+	ret = mt6853_jpeg_init_larb(jpeg->larb);
+	if (ret)
+		clk_bulk_disable_unprepare(jpeg->num_clks, jpeg->clks);
+	return ret;
 }
 
 static __maybe_unused int mtk_jpeg_suspend(struct device *dev)
@@ -1549,7 +1605,7 @@ static int mtk_jpegdec_set_hw_param(struct mtk_jpeg_ctx *ctx,
 	return 0;
 }
 
-static irqreturn_t mtk_jpeg_enc_done(struct mtk_jpeg_dev *jpeg)
+static irqreturn_t mtk_jpeg_enc_done(struct mtk_jpeg_dev *jpeg, bool done)
 {
 	struct mtk_jpeg_ctx *ctx;
 	struct vb2_v4l2_buffer *src_buf, *dst_buf;
@@ -1567,14 +1623,18 @@ static irqreturn_t mtk_jpeg_enc_done(struct mtk_jpeg_dev *jpeg)
 
 	result_size = mtk_jpeg_enc_get_file_size(jpeg->reg_base,
 						 jpeg->variant->support_34bit);
+	if (done && result_size && result_size <= vb2_plane_size(&dst_buf->vb2_buf, 0)) {
+		buf_state = VB2_BUF_STATE_DONE;
+	} else {
+		mtk_jpeg_enc_reset(jpeg->reg_base);
+		result_size = 0;
+	}
 	vb2_set_plane_payload(&dst_buf->vb2_buf, 0, result_size);
 
-	buf_state = VB2_BUF_STATE_DONE;
-
+	pm_runtime_put(jpeg->dev);
 	v4l2_m2m_buf_done(src_buf, buf_state);
 	v4l2_m2m_buf_done(dst_buf, buf_state);
 	v4l2_m2m_job_finish(jpeg->m2m_dev, ctx->fh.m2m_ctx);
-	pm_runtime_put(ctx->jpeg->dev);
 	return IRQ_HANDLED;
 }
 
@@ -1796,20 +1856,17 @@ static irqreturn_t mtk_jpeg_enc_irq(int irq, void *priv)
 {
 	struct mtk_jpeg_dev *jpeg = priv;
 	u32 irq_status;
-	irqreturn_t ret = IRQ_NONE;
-
-	cancel_delayed_work(&jpeg->job_timeout_work);
 
 	irq_status = readl(jpeg->reg_base + JPEG_ENC_INT_STS) &
 		     JPEG_ENC_INT_STATUS_MASK_ALLIRQ;
-	if (irq_status)
-		writel(0, jpeg->reg_base + JPEG_ENC_INT_STS);
+	if (!irq_status)
+		return IRQ_NONE;
 
-	if (!(irq_status & JPEG_ENC_INT_STATUS_DONE))
-		return ret;
+	writel(0, jpeg->reg_base + JPEG_ENC_INT_STS);
+	if (!cancel_delayed_work(&jpeg->job_timeout_work))
+		return IRQ_HANDLED;
 
-	ret = mtk_jpeg_enc_done(jpeg);
-	return ret;
+	return mtk_jpeg_enc_done(jpeg, irq_status & JPEG_ENC_INT_STATUS_DONE);
 }
 
 static irqreturn_t mtk_jpeg_dec_irq(int irq, void *priv)
@@ -1933,6 +1990,10 @@ static const struct of_device_id mtk_jpeg_match[] = {
 	{
 		.compatible = "mediatek,mt2701-jpgdec",
 		.data = &mt8173_jpeg_drvdata,
+	},
+	{
+		.compatible = "mediatek,mt6853-jpgenc",
+		.data = &mtk_jpeg_drvdata,
 	},
 	{
 		.compatible = "mediatek,mtk-jpgenc",

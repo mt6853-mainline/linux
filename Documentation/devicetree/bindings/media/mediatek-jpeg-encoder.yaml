@@ -14,25 +14,44 @@ description: |-
 
 properties:
   compatible:
-    items:
-      - enum:
-          - mediatek,mt2701-jpgenc
-          - mediatek,mt8183-jpgenc
-          - mediatek,mt8186-jpgenc
-          - mediatek,mt8188-jpgenc
-      - const: mediatek,mtk-jpgenc
+    oneOf:
+      - const: mediatek,mt6853-jpgenc
+      - items:
+          - enum:
+              - mediatek,mt2701-jpgenc
+              - mediatek,mt8183-jpgenc
+              - mediatek,mt8186-jpgenc
+              - mediatek,mt8188-jpgenc
+          - const: mediatek,mtk-jpgenc
+
   reg:
+    minItems: 1
+    items:
+      - description: JPEG encoder
+      - description: Local arbiter for physical DMA on MT6853
+
+  reg-names:
+    items:
+      - const: jpgenc
+      - const: larb7
+
+  memory-region:
     maxItems: 1
 
   interrupts:
     maxItems: 1
 
   clocks:
-    maxItems: 1
+    minItems: 1
+    maxItems: 3
 
   clock-names:
-    items:
+    oneOf:
       - const: jpgenc
+      - items:
+          - const: larb
+          - const: gals
+          - const: jpgenc
 
   power-domains:
     maxItems: 1
@@ -52,7 +71,37 @@ required:
   - clocks
   - clock-names
   - power-domains
-  - iommus
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          contains:
+            const: mediatek,mt6853-jpgenc
+    then:
+      properties:
+        reg:
+          minItems: 2
+        clocks:
+          minItems: 3
+        clock-names:
+          minItems: 3
+        iommus: false
+      required:
+        - reg-names
+        - memory-region
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        reg-names: false
+        clocks:
+          maxItems: 1
+        clock-names:
+          maxItems: 1
+        memory-region: false
+      required:
+        - iommus
 
 additionalProperties: false
 

@@ -1589,6 +1589,13 @@
 	status = "okay";
 };
 
+&gpu_opp_table {
+	/delete-node/ opp-218400000;
+	/delete-node/ opp-850000000;
+	/delete-node/ opp-932000000;
+	/delete-node/ opp-950000000;
+};
+
 &dsi0 {
 	status = "okay";
 	#address-cells = <1>;

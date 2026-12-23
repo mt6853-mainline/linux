@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Osilvfe <osilvfe@gmail.com>
 /* Register layout from the MediaTek MT6853 clock driver, copyright 2020. */
 
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
@@ -222,18 +223,41 @@ static const struct mtk_composite mt6853_top_composites[] = {
 	DIV_GATE(CLK_TOP_APLL12_DIV9, "apll12_div9", "apll_i2s9_m_sel", 0x320, 10, 0x338, 8, 16),
 };
 
+static int mt6853_gpu_mux_change(struct notifier_block *nb,
+				 unsigned long event, void *arg)
+{
+	struct clk_notifier_data *data = arg;
+	struct clk_hw *hw = __clk_get_hw(data->clk);
+	int parent;
+
+	switch (event) {
+	case PRE_RATE_CHANGE:
+		parent = 0;
+		break;
+	case POST_RATE_CHANGE:
+	case ABORT_RATE_CHANGE:
+		parent = clk_hw_get_parent_index(hw);
+		if (parent < 0)
+			return notifier_from_errno(parent);
+		break;
+	default:
+		return NOTIFY_DONE;
+	}
+
+	return notifier_from_errno(mtk_mux_clr_set_upd_ops.set_parent(hw, parent));
+}
+
 static int mt6853_gpu_mux_notifier(struct device *dev, struct clk *clk)
 {
-	struct mtk_mux_nb *nb;
+	struct notifier_block *nb;
 
 	nb = devm_kzalloc(dev, sizeof(*nb), GFP_KERNEL);
 	if (!nb)
 		return -ENOMEM;
 
 	/* Park on mfg_ref_sel while MFGPLL's PCW/post-divider changes. */
-	nb->ops = &mtk_mux_clr_set_upd_ops;
-	nb->bypass_index = 0;
-	return devm_mtk_clk_mux_notifier_register(dev, clk, nb);
+	nb->notifier_call = mt6853_gpu_mux_change;
+	return devm_clk_notifier_register(dev, clk, nb);
 }
 
 static const struct mtk_clk_desc mt6853_top_desc = {

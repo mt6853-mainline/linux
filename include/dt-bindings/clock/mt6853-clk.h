@@ -125,7 +125,18 @@
 #define CLK_TOP_IMG1			97
 #define CLK_TOP_IMG2_SEL		98
 #define CLK_TOP_IMG2			99
-#define CLK_TOP_NR_CLK			100
+#define CLK_TOP_MAINPLL_D5		100
+#define CLK_TOP_UNIVPLL_D5_D2		101
+#define CLK_TOP_MMPLL_D9		102
+#define CLK_TOP_VENC_SEL		103
+#define CLK_TOP_VENC			104
+#define CLK_TOP_NR_CLK			105
+
+#define CLK_VENC_SET0_LARB		0
+#define CLK_VENC_SET1_VENC		1
+#define CLK_VENC_SET2_JPGENC		2
+#define CLK_VENC_SET5_GALS		3
+#define CLK_VENC_NR_CLK			4
 
 /* CAMSYS_MAIN gates (stock clk-mt6853-cam_m.c) */
 #define CLK_CAM_M_LARB13		0

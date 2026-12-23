@@ -76,6 +76,7 @@ struct gc02m1b {
 	struct gpio_desc *reset;
 	struct mutex lock;	/* protects start/stop streaming */
 	bool streaming;
+	bool initialized;
 };
 
 static const struct regulator_bulk_data gc02m1b_supplies[] = {
@@ -307,13 +308,15 @@ static int gc02m1b_start_streaming(struct gc02m1b *sensor)
 {
 	int ret = 0;
 
-	cci_multi_reg_write(sensor->regmap, gc02m1b_init_regs,
-			    ARRAY_SIZE(gc02m1b_init_regs), &ret);
+	if (!sensor->initialized)
+		cci_multi_reg_write(sensor->regmap, gc02m1b_init_regs,
+				    ARRAY_SIZE(gc02m1b_init_regs), &ret);
 	if (!ret)
 		ret = __v4l2_ctrl_handler_setup(sensor->sd.ctrl_handler);
 	if (!ret)
 		cci_multi_reg_write(sensor->regmap, gc02m1b_mode_regs,
 				    ARRAY_SIZE(gc02m1b_mode_regs), &ret);
+	sensor->initialized = !ret;
 	return ret;
 }
 
@@ -343,7 +346,9 @@ static int gc02m1b_set_stream(struct v4l2_subdev *sd, int enable)
 		}
 		sensor->streaming = true;
 	} else {
-		gc02m1b_stop_streaming(sensor);
+		ret = gc02m1b_stop_streaming(sensor);
+		if (ret)
+			sensor->initialized = false;
 		sensor->streaming = false;
 		pm_runtime_put_autosuspend(sensor->dev);
 	}
@@ -386,6 +391,7 @@ static int gc02m1b_power_off(struct device *dev)
 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
 	struct gc02m1b *sensor = to_gc02m1b(sd);
 
+	sensor->initialized = false;
 	gpiod_set_value_cansleep(sensor->reset, 1);
 	clk_disable_unprepare(sensor->xclk);
 	regulator_bulk_disable(ARRAY_SIZE(gc02m1b_supplies),

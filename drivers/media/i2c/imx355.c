@@ -183,6 +183,7 @@ struct imx355 {
 
 	struct gpio_desc *reset_gpio;
 	struct regulator_bulk_data *supplies;
+	bool initialized;
 };
 
 static const struct regulator_bulk_data imx355_supplies[] = {
@@ -607,6 +608,22 @@ static const struct imx355_mode supported_modes[] = {
 			.regs = mode_820x616_regs,
 		},
 	},
+	{
+		.width = 1632,
+		.height = 1224,
+		.crop = {
+			.width = 3264,
+			.height = 2448,
+			.left = 8,
+			.top = 8,
+		},
+		.fll_def = 1916,
+		.llp = 3672,
+		.reg_list = {
+			.num_of_regs = ARRAY_SIZE(mode_1640x1232_regs),
+			.regs = mode_1640x1232_regs,
+		},
+	},
 };
 
 /*
@@ -884,8 +901,9 @@ static int imx355_start_streaming(struct imx355 *imx355)
 	int ret = 0;
 
 	/* Global Setting */
-	cci_multi_reg_write(imx355->regmap, imx355_global_regs,
-			    ARRAY_SIZE(imx355_global_regs), &ret);
+	if (!imx355->initialized)
+		cci_multi_reg_write(imx355->regmap, imx355_global_regs,
+				    ARRAY_SIZE(imx355_global_regs), &ret);
 
 	/* Apply values of current mode */
 	state = v4l2_subdev_get_locked_active_state(&imx355->sd);
@@ -977,10 +995,13 @@ static int imx355_set_stream(struct v4l2_subdev *sd, int enable)
 		 * and then start streaming.
 		 */
 		ret = imx355_start_streaming(imx355);
+		imx355->initialized = !ret;
 		if (ret)
 			goto err_rpm_put;
 	} else {
-		imx355_stop_streaming(imx355);
+		ret = imx355_stop_streaming(imx355);
+		if (ret)
+			imx355->initialized = false;
 		pm_runtime_put_autosuspend(imx355->dev);
 	}
 
@@ -1055,6 +1076,7 @@ static int imx355_power_off(struct device *dev)
 	struct v4l2_subdev *sd = i2c_get_clientdata(client);
 	struct imx355 *imx355 = to_imx355(sd);
 
+	imx355->initialized = false;
 	gpiod_set_value_cansleep(imx355->reset_gpio, 1);
 
 	regulator_bulk_disable(ARRAY_SIZE(imx355_supplies), imx355->supplies);

@@ -1559,6 +1559,11 @@
 	status = "okay";
 };
 
+&jpegenc {
+	memory-region = <&cam0_cma>;
+	status = "okay";
+};
+
 &imgsys1_clk {
 	status = "okay";
 };

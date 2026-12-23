@@ -538,6 +538,14 @@
 					reg = <MT6853_POWER_DOMAIN_ISP2>;
 					#power-domain-cells = <0>;
 				};
+
+				power-domain@MT6853_POWER_DOMAIN_VENC {
+					reg = <MT6853_POWER_DOMAIN_VENC>;
+					clocks = <&topckgen CLK_TOP_VENC_SEL>,
+						 <&vencsys CLK_VENC_SET1_VENC>;
+					clock-names = "venc", "venc-0";
+					#power-domain-cells = <0>;
+				};
 			};
 		};
 
@@ -1485,6 +1493,28 @@
 				dsi0_out: endpoint {
 				};
 			};
+		};
+
+		vencsys: clock-controller@17000000 {
+			compatible = "mediatek,mt6853-vencsys";
+			reg = <0x0 0x17000000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		jpegenc: jpegenc@17030000 {
+			compatible = "mediatek,mt6853-jpgenc";
+			reg = <0x0 0x17030000 0x0 0x10000>,
+			      <0x0 0x17010000 0x0 0x1000>;
+			reg-names = "jpgenc", "larb7";
+			interrupts = <GIC_SPI 311 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&vencsys CLK_VENC_SET0_LARB>,
+				 <&vencsys CLK_VENC_SET5_GALS>,
+				 <&vencsys CLK_VENC_SET2_JPGENC>;
+			clock-names = "larb", "gals", "jpgenc";
+			assigned-clocks = <&topckgen CLK_TOP_VENC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5_D2>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_VENC>;
+			status = "disabled";
 		};
 
 		consys: consys@18002000 {

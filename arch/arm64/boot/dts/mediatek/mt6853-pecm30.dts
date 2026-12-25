@@ -1559,6 +1559,12 @@
 	status = "okay";
 };
 
+&apu_power {
+	vvpu-supply = <&mt6315_3_vbuck3>;
+	vsram-supply = <&mt6359_vsram_others_ldo_reg>;
+	vcore-supply = <&mt6359_vcore_buck_reg>;
+};
+
 &vdec {
 	memory-region = <&cam0_cma>;
 };

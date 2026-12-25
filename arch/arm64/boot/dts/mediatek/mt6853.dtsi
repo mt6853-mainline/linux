@@ -1601,5 +1601,34 @@
 			memory-region = <&wifi_mem>;
 			status = "disabled";
 		};
+
+		apu_iommu: iommu@19010000 {
+			compatible = "mediatek,mt6853-iommu-apu";
+			reg = <0x0 0x19010000 0x0 0x1000>;
+			interrupts = <GIC_SPI 395 IRQ_TYPE_LEVEL_HIGH>;
+			power-domains = <&apu_power MT6853_APU_DOMAIN_CONN>;
+			#iommu-cells = <1>;
+			status = "disabled";
+		};
+
+		apu_power: power-controller@190f0000 {
+			compatible = "mediatek,mt6853-apu-power";
+			reg = <0x0 0x190f0000 0x0 0x1000>,
+			      <0x0 0x19029000 0x0 0xc>,
+			      <0x0 0x19020000 0x0 0xc>;
+			reg-names = "rpc", "vcore", "conn";
+			mediatek,spm = <&scpsys>;
+			clocks = <&topckgen CLK_TOP_IPU_IF_SEL>,
+				 <&topckgen CLK_TOP_DSP_SEL>,
+				 <&topckgen CLK_TOP_DSP1_SEL>,
+				 <&topckgen CLK_TOP_DSP2_SEL>,
+				 <&topckgen CLK_TOP_NPUPLL>,
+				 <&topckgen CLK_TOP_DSP1_NPUPLL_SEL>,
+				 <&topckgen CLK_TOP_DSP2_NPUPLL_SEL>;
+			clock-names = "ipu-if", "dsp", "dsp1", "dsp2", "npupll",
+				      "dsp1-npupll", "dsp2-npupll";
+			#power-domain-cells = <1>;
+			status = "disabled";
+		};
 	};
 };

@@ -26,6 +26,17 @@ config MTK_SCPSYS_PM_DOMAINS
 	  Control Processor System (SCPSYS) has several power management related
 	  tasks in the system.
 
+config MTK_MT6853_APU_PM_DOMAIN
+	bool "MediaTek MT6853 APUSYS power domains"
+	depends on OF && PM && COMMON_CLK && REGULATOR
+	select PM_GENERIC_DOMAINS
+	select MFD_SYSCON
+	help
+	  Power the MT6853 APUSYS interconnect and its IOMMU. Manage
+	  the two Xtensa cores as separate child domains, allowing only
+	  one core to be powered at a time. Firmware loading and core
+	  startup are left to the consumer.
+
 config MTK_MFG_PM_DOMAIN
 	bool "MediaTek MFlexGraphics power domain"
 	default ARCH_MEDIATEK

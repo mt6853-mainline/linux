@@ -8,6 +8,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/phy/phy.h>
 #include <dt-bindings/clock/mt6853-clk.h>
+#include <dt-bindings/memory/mt6853-larb-port.h>
 #include <dt-bindings/reset/mt8192-resets.h>
 #include <dt-bindings/power/mediatek,mt6853-power.h>
 
@@ -1385,11 +1386,55 @@
 			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
 		};
 
+		smi_common: smi@14002000 {
+			compatible = "mediatek,mt6853-smi-common";
+			reg = <0x0 0x14002000 0x0 0x1000>;
+			clocks = <&mmsys CLK_MM_SMI_COMMON>,
+				 <&mmsys CLK_MM_SMI_INFRA>,
+				 <&mmsys CLK_MM_SMI_GALS>,
+				 <&mmsys CLK_MM_SMI_GALS>;
+			clock-names = "apb", "smi", "gals0", "gals1";
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		larb0: larb@14003000 {
+			compatible = "mediatek,mt6853-smi-larb";
+			reg = <0x0 0x14003000 0x0 0x1000>;
+			mediatek,larb-id = <0>;
+			mediatek,smi = <&smi_common>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		larb1: larb@14004000 {
+			compatible = "mediatek,mt6853-smi-larb";
+			reg = <0x0 0x14004000 0x0 0x1000>;
+			mediatek,larb-id = <1>;
+			mediatek,smi = <&smi_common>;
+			clocks = <&clk26m>, <&clk26m>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+		};
+
+		iommu0: m4u@14016000 {
+			compatible = "mediatek,mt6853-iommu-mm";
+			reg = <0x0 0x14016000 0x0 0x1000>;
+			mediatek,larbs = <&larb0>, <&larb1>;
+			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&mmsys CLK_MM_SMI_IOMMU>;
+			clock-names = "bclk";
+			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
+			#iommu-cells = <1>;
+		};
+
 		ovl0: ovl@14005000 {
 			compatible = "mediatek,mt6853-disp-ovl", "mediatek,mt8192-disp-ovl";
 			reg = <0x0 0x14005000 0x0 0x1000>;
 			interrupts = <GIC_SPI 255 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&mmsys CLK_MM_DISP_OVL0>;
+			iommus = <&iommu0 M4U_PORT_L0_OVL_RDMA0>,
+				 <&iommu0 M4U_PORT_L0_OVL_RDMA0_HDR>;
 			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
 		};
 
@@ -1398,6 +1443,8 @@
 			reg = <0x0 0x14006000 0x0 0x1000>;
 			interrupts = <GIC_SPI 256 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+			iommus = <&iommu0 M4U_PORT_L1_OVL_2L_RDMA0>,
+				 <&iommu0 M4U_PORT_L1_OVL_2L_RDMA0_HDR>;
 			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
 		};
 
@@ -1406,6 +1453,7 @@
 			reg = <0x0 0x14007000 0x0 0x1000>;
 			interrupts = <GIC_SPI 257 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&mmsys CLK_MM_DISP_RDMA0>;
+			iommus = <&iommu0 M4U_PORT_L1_DISP_RDMA0>;
 			mediatek,rdma-fifo-size = <5120>;
 			power-domains = <&spm MT6853_POWER_DOMAIN_DISP>;
 		};

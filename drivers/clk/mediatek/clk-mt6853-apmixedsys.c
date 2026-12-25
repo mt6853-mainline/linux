@@ -26,7 +26,7 @@ static const struct clk_ops mt6853_arm_pll_ops = {
 	.set_rate	= mtk_pll_set_rate,
 };
 
-#define MT6853_PLL(_id, _name, _base, _flags, _ops) { \
+#define MT6853_PLL_B(_id, _name, _base, _flags, _ops, _div_table) { \
 	.id = _id, \
 	.name = _name, \
 	.reg = _base, \
@@ -38,9 +38,13 @@ static const struct clk_ops mt6853_arm_pll_ops = {
 	.pcwibits = 8, \
 	.fmin = 1500UL * MHZ, \
 	.fmax = 3800UL * MHZ, \
+	.div_table = _div_table, \
 	.flags = _flags, \
 	.ops = _ops, \
 }
+
+#define MT6853_PLL(_id, _name, _base, _flags, _ops) \
+	MT6853_PLL_B(_id, _name, _base, _flags, _ops, NULL)
 
 #define MT6853_ARM_PLL(_id, _name, _base) { \
 	.id = _id, \
@@ -74,8 +78,23 @@ static const struct clk_ops mt6853_arm_pll_ops = {
 	.ops = &mt6853_shared_pll_ops, \
 }
 
+/*
+ * Stock MT6853 gpufreq uses posdiv=4 (POSDIV_POWER_4) across 375-950 MHz and
+ * posdiv=8 down to 187.5 MHz; add a div_table so frequencies above 750 MHz
+ * stay on posdiv=4 rather than switching to posdiv=2.
+ */
+static const struct mtk_pll_div_table mt6853_mfgpll_div_table[] = {
+	{ .div = 0, .freq = 3800UL * MHZ },
+	{ .div = 1, .freq = 1900UL * MHZ },
+	{ .div = 2, .freq = 950UL * MHZ },
+	{ .div = 3, .freq = 375UL * MHZ },
+	{ .div = 4, .freq = 187500000UL },
+	{ /* sentinel */ }
+};
+
 static const struct mtk_pll_data mt6853_plls[] = {
-	MT6853_PLL(CLK_APMIXED_MFGPLL, "mfgpll", 0x268, 0, NULL),
+	MT6853_PLL_B(CLK_APMIXED_MFGPLL, "mfgpll", 0x268, 0, NULL,
+		     mt6853_mfgpll_div_table),
 	MT6853_PLL(CLK_APMIXED_MAINPLL, "mainpll", 0x340, 0, &mt6853_shared_pll_ops),
 	MT6853_PLL(CLK_APMIXED_UNIVPLL, "univpll", 0x308, 0, &mt6853_shared_pll_ops),
 	MT6853_PLL(CLK_APMIXED_MSDCPLL, "msdcpll", 0x350, 0, &mt6853_shared_pll_ops),

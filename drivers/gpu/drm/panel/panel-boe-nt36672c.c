@@ -24,7 +24,7 @@ struct boe_nt36672c {
 	/* Serialize backlight writes with panel initialization and power-off. */
 	struct mutex lock;
 	bool prepared;
-	bool is_rmx2111_jdi;
+	bool is_jdi_nt36672c;
 	bool boot_checked;
 };
 
@@ -38,7 +38,7 @@ static inline struct boe_nt36672c *to_boe_nt36672c(struct drm_panel *panel)
  * 86516aa34719a3532b207cef8a8ec9dde2c0dd7b49aae143fa60eec07cd8b283,
  * file offset 0xeab8c (80 entries). This is distinct from the JDI panel.
  */
-static void rmx2111_jdi_nt36672c_init(struct mipi_dsi_multi_context *ctx)
+static void jdi_nt36672c_init(struct mipi_dsi_multi_context *ctx)
 {
 	mipi_dsi_generic_write_seq_multi(ctx, 0xFF, 0x23);
 	mipi_dsi_generic_write_seq_multi(ctx, 0xFB, 0x01);
@@ -374,10 +374,10 @@ static int boe_nt36672c_prepare(struct drm_panel *panel)
 	int ret;
 
 	mutex_lock(&ctx->lock);
-	if (ctx->is_rmx2111_jdi && !ctx->boot_checked) {
+	if (ctx->is_jdi_nt36672c && !ctx->boot_checked) {
 		int r0 = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pm_pre);
 		ctx->boot_checked = true;
-		dev_info(&ctx->dsi->dev, "RMX2111 pre-reset 0x0a=0x%02x (ret=%d)\n", pm_pre, r0);
+		dev_info(&ctx->dsi->dev, "JDI NT36672C pre-reset 0x0a=0x%02x (ret=%d)\n", pm_pre, r0);
 		if (!r0 && (pm_pre & 0x9c) == 0x9c) {
 			unsigned int i;
 			for (i = 0; i < ARRAY_SIZE(ctx->supplies); i++) {
@@ -386,7 +386,7 @@ static int boe_nt36672c_prepare(struct drm_panel *panel)
 					goto unlock;
 			}
 			ctx->prepared = true;
-			dev_info(&ctx->dsi->dev, "RMX2111 seamless handoff from LK (0x0a=0x%02x)\n", pm_pre);
+			dev_info(&ctx->dsi->dev, "JDI NT36672C seamless handoff from LK (0x0a=0x%02x)\n", pm_pre);
 			ret = 0;
 			goto unlock;
 		}
@@ -395,22 +395,22 @@ static int boe_nt36672c_prepare(struct drm_panel *panel)
 	if (ret)
 		goto unlock;
 
-	if (ctx->is_rmx2111_jdi) {
+	if (ctx->is_jdi_nt36672c) {
 		int r1 = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pm_rst);
-		dev_info(&ctx->dsi->dev, "RMX2111 post-reset 0x0a=0x%02x (ret=%d)\n", pm_rst, r1);
-		rmx2111_jdi_nt36672c_init(&dsi_ctx);
+		dev_info(&ctx->dsi->dev, "JDI NT36672C post-reset 0x0a=0x%02x (ret=%d)\n", pm_rst, r1);
+		jdi_nt36672c_init(&dsi_ctx);
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x11);
 		mipi_dsi_msleep(&dsi_ctx, 120);
 		if (!dsi_ctx.accum_err) {
 			int r2 = mipi_dsi_dcs_get_power_mode(ctx->dsi, &pm_11);
-			dev_info(&ctx->dsi->dev, "RMX2111 post-0x11 0x0a=0x%02x (ret=%d)\n", pm_11, r2);
+			dev_info(&ctx->dsi->dev, "JDI NT36672C post-0x11 0x0a=0x%02x (ret=%d)\n", pm_11, r2);
 		}
 		mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0x29);
 		mipi_dsi_msleep(&dsi_ctx, 70);
 		ret = dsi_ctx.accum_err;
 		if (!ret) {
 			int r3 = mipi_dsi_dcs_get_power_mode(ctx->dsi, &power_mode);
-			dev_info(&ctx->dsi->dev, "RMX2111 post-0x29 0x0a=0x%02x (ret=%d)\n", power_mode, r3);
+			dev_info(&ctx->dsi->dev, "JDI NT36672C post-0x29 0x0a=0x%02x (ret=%d)\n", power_mode, r3);
 		}
 		if (ret)
 			boe_nt36672c_power_off(ctx);
@@ -455,7 +455,7 @@ static int boe_nt36672c_unprepare(struct drm_panel *panel)
 	return ret;
 }
 
-static const struct drm_display_mode rmx2111_jdi_mode_60 = {
+static const struct drm_display_mode jdi_nt36672c_mode_60 = {
 	.clock = 326420,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 356,
@@ -470,7 +470,7 @@ static const struct drm_display_mode rmx2111_jdi_mode_60 = {
 	.type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED,
 };
 
-static const struct drm_display_mode rmx2111_jdi_mode_90 = {
+static const struct drm_display_mode jdi_nt36672c_mode_90 = {
 	.clock = 326420,
 	.hdisplay = 1080,
 	.hsync_start = 1080 + 356,
@@ -584,14 +584,14 @@ static int boe_nt36672c_get_modes(struct drm_panel *panel,
 	struct drm_display_mode *mode_60, *mode_90;
 
 	mode_60 = drm_mode_duplicate(connector->dev,
-		ctx->is_rmx2111_jdi ? &rmx2111_jdi_mode_60 : &boe_nt36672c_mode);
+		ctx->is_jdi_nt36672c ? &jdi_nt36672c_mode_60 : &boe_nt36672c_mode);
 	if (!mode_60)
 		return -ENOMEM;
 	drm_mode_set_name(mode_60);
 	mode_60->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
 	drm_mode_probed_add(connector, mode_60);
 
-	mode_90 = drm_mode_duplicate(connector->dev, ctx->is_rmx2111_jdi ? &rmx2111_jdi_mode_90 : &boe_nt36672c_mode_90);
+	mode_90 = drm_mode_duplicate(connector->dev, ctx->is_jdi_nt36672c ? &jdi_nt36672c_mode_90 : &boe_nt36672c_mode_90);
 	if (!mode_90)
 		return 1;
 	drm_mode_set_name(mode_90);
@@ -650,7 +650,7 @@ static int boe_nt36672c_probe(struct mipi_dsi_device *dsi)
 
 	mutex_init(&ctx->lock);
 	ctx->dsi = dsi;
-	ctx->is_rmx2111_jdi = (uintptr_t)device_get_match_data(dev);
+	ctx->is_jdi_nt36672c = (uintptr_t)device_get_match_data(dev);
 	ctx->supplies[0].supply = "vddio";
 	ctx->supplies[1].supply = "vsp";
 	ctx->supplies[2].supply = "vsn";
@@ -699,7 +699,7 @@ static void boe_nt36672c_remove(struct mipi_dsi_device *dsi)
 
 static const struct of_device_id boe_nt36672c_of_match[] = {
 	{ .compatible = "boe,nt36672c", .data = (void *)0 },
-	{ .compatible = "realme,rmx2111-jdi-nt36672c", .data = (void *)1 },
+	{ .compatible = "jdi,nt36672c", .data = (void *)1 },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, boe_nt36672c_of_match);

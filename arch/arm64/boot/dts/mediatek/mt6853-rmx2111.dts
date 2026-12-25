@@ -1375,7 +1375,7 @@
 	#size-cells = <0>;
 
 	panel: panel@0 {
-		compatible = "realme,rmx2111-jdi-nt36672c";
+		compatible = "jdi,nt36672c";
 		reg = <0>;
 		reset-gpios = <&pio 86 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";

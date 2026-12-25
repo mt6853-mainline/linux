@@ -128,6 +128,17 @@ config VIDEO_HI846
 	  To compile this driver as a module, choose M here: the
 	  module will be called hi846.
 
+config VIDEO_HI846_MTK
+	tristate "Hynix Hi-846 (24 MHz MCLK) sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the SK Hynix Hi-846
+	  8 MP raw camera sensor configured for 24 MHz MCLK (e.g.
+	  realme V5 / RMX2111 rear ultrawide camera).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called hi846_mtk.
+
 config VIDEO_HI847
         tristate "Hynix Hi-847 sensor support"
         help
@@ -424,6 +435,16 @@ config VIDEO_OV02A10
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov02a10.
+
+config VIDEO_OV02B1B
+	tristate "OmniVision OV02B1B mono sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision OV02B1B
+	  2 MP monochrome raw camera sensor (e.g. realme V5 / RMX2111).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov02b1b.
 
 config VIDEO_OV02E10
 	tristate "OmniVision OV02E10 sensor support"
@@ -834,11 +855,31 @@ config VIDEO_S5K5BAF
 	  This is a V4L2 sensor driver for Samsung S5K5BAF 2M
 	  camera sensor with an embedded SoC image signal processor.
 
+config VIDEO_S5K3P9SP
+	tristate "Samsung S5K3P9SP sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for Samsung S5K3P9SP 16MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3p9sp.
+
 config VIDEO_S5K6A3
 	tristate "Samsung S5K6A3 sensor support"
 	help
 	  This is a V4L2 sensor driver for Samsung S5K6A3 raw
 	  camera sensor.
+
+config VIDEO_S5KGM1ST
+	tristate "Samsung S5KGM1ST sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for Samsung S5KGM1ST 48MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5kgm1st.
 
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"

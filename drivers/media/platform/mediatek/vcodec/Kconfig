@@ -1,4 +1,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MT6853_VENC
+	tristate "MediaTek MT6853 H.264 encoder"
+	depends on ARCH_MEDIATEK && OF && DMA_CMA
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV && PM
+	select MFD_SYSCON
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  Encode NV12 video as H.264 IDR and P frames using the MT6853
+	  encoder directly, without a VCU daemon or SCP firmware.
+	  This experimental driver supports one privileged stream at
+	  a time. The module is called mt6853-venc.
+
 config VIDEO_MEDIATEK_VCODEC_SCP
 	bool
 

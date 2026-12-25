@@ -16,7 +16,8 @@
 #define CLK_APMIXED_APLL2		8
 #define CLK_APMIXED_MMPLL		9
 #define CLK_APMIXED_TVDPLL		10
-#define CLK_APMIXED_NR_CLK		11
+#define CLK_APMIXED_NPUPLL		11
+#define CLK_APMIXED_NR_CLK		12
 
 /* MCUSYS: CPU cluster and bus clock multiplexers. */
 #define CLK_MCU_ARMPLL_LL_SEL		0
@@ -133,7 +134,21 @@
 #define CLK_TOP_UNIVPLL_D5_D4		105
 #define CLK_TOP_VDEC_SEL		106
 #define CLK_TOP_VDEC			107
-#define CLK_TOP_NR_CLK			108
+#define CLK_TOP_MAINPLL_D3		108
+#define CLK_TOP_MAINPLL_D9		109
+#define CLK_TOP_UNIVPLL_D3		110
+#define CLK_TOP_NPUPLL			111
+#define CLK_TOP_DSP_SEL			112
+#define CLK_TOP_DSP1_SEL		113
+#define CLK_TOP_DSP1_NPUPLL_SEL		114
+#define CLK_TOP_DSP2_SEL		115
+#define CLK_TOP_DSP2_NPUPLL_SEL		116
+#define CLK_TOP_IPU_IF_SEL		117
+#define CLK_TOP_DSP			118
+#define CLK_TOP_DSP1			119
+#define CLK_TOP_DSP2			120
+#define CLK_TOP_IPU_IF			121
+#define CLK_TOP_NR_CLK			122
 
 #define CLK_VDEC_CKEN			0
 #define CLK_VDEC_ACTIVE			1

@@ -349,6 +349,8 @@
 #define MTK_ISP5_RRZO_REAR_WIDTH		1600
 #define MTK_ISP5_RRZO_REAR_HEIGHT	1200
 #define MTK_ISP5_RRZO_REAR_STRIDE	3008
+#define MTK_ISP5_RRZO_VIDEO_WIDTH	1920
+#define MTK_ISP5_RRZO_VIDEO_HEIGHT	1440
 #define MTK_ISP5_RRZO_AUX_WIDTH		1280
 #define MTK_ISP5_RRZO_AUX_HEIGHT	960
 #define MTK_ISP5_RRZO_AUX_STRIDE	2400
@@ -1050,11 +1052,20 @@ mtk_isp5_current_profile(struct mtk_isp5 *isp, struct mtk_isp5_port *port)
 }
 
 static void mtk_isp5_rrzo_geometry(enum mtk_isp5_sensor_id id,
+				   const struct v4l2_pix_format *request,
 				   unsigned int *width, unsigned int *height,
 				   unsigned int *stride)
 {
 	const struct mtk_isp5_profile *profile = &mtk_isp5_profiles[id];
 
+	if (mtk_isp5_rrzo_primary && id == MTK_ISP5_SENSOR_OV16A10 && request &&
+	    request->width == MTK_ISP5_RRZO_VIDEO_WIDTH &&
+	    request->height == MTK_ISP5_RRZO_VIDEO_HEIGHT) {
+		*width = MTK_ISP5_RRZO_VIDEO_WIDTH;
+		*height = MTK_ISP5_RRZO_VIDEO_HEIGHT;
+		*stride = ALIGN(*width * 15 / 8, 16);
+		return;
+	}
 	if (mtk_isp5_rrzo_primary && profile->still_width) {
 		*width = MTK_ISP5_RRZO_REAR_WIDTH;
 		*height = MTK_ISP5_RRZO_REAR_HEIGHT;
@@ -2100,11 +2111,13 @@ static void mtk_isp5_binned_preview(struct mtk_isp5 *isp)
 {
 	const struct mtk_isp5_profile *profile = &mtk_isp5_profiles[isp->active_profile];
 	u32 width = profile->still_width / 2, height = profile->still_height / 2;
-	u32 out_width = MTK_ISP5_RRZO_REAR_WIDTH, out_height = MTK_ISP5_RRZO_REAR_HEIGHT;
+	u32 out_width, out_height, stride, crop;
 	u32 filter = profile->bin_filter * 0x0101;
 	u32 taps = filter + 0x2020;
-	u32 crop = (out_width - 1) << 16;
 
+	mtk_isp5_rrzo_geometry(isp->active_profile, &isp->ports[MTK_ISP5_PORT_RRZO].pix,
+			       &out_width, &out_height, &stride);
+	crop = (out_width - 1) << 16;
 	mtk_isp5_full_window(isp, width, height);
 	writel((width - 1) << 16, isp->base + ISP5_SEP_R2_CROP);
 	writel(height, isp->base + ISP5_SEP_R2_VSIZE);
@@ -2121,7 +2134,7 @@ static void mtk_isp5_binned_preview(struct mtk_isp5 *isp)
 	writel(crop, isp->base + ISP5_MRG_RRZO_CROP);
 	writel(out_width * 15 / 8 - 1, isp->base + ISP5_RRZO_BASE_ADDR + 0x0c);
 	writel(out_height - 1, isp->base + ISP5_RRZO_BASE_ADDR + 0x10);
-	writel(MTK_ISP5_RRZO_REAR_STRIDE, isp->base + ISP5_RRZO_BASE_ADDR + 0x14);
+	writel(stride, isp->base + ISP5_RRZO_BASE_ADDR + 0x14);
 
 	if (!profile->has_afo)
 		return;
@@ -3197,7 +3210,7 @@ static bool mtk_isp5_port_matches_profile(struct mtk_isp5 *isp,
 			(!isp->streaming && port->pix.width == profile->still_width &&
 			 port->pix.height == profile->still_height));
 	if (port->id == MTK_ISP5_PORT_RRZO) {
-		mtk_isp5_rrzo_geometry(id, &width, &height, &stride);
+		mtk_isp5_rrzo_geometry(id, &port->pix, &width, &height, &stride);
 		return port->pix.pixelformat == profile->rrzo_fourcc &&
 		       port->pix.width == width && port->pix.height == height &&
 		       port->pix.bytesperline == stride;
@@ -3697,20 +3710,25 @@ static int mtk_isp5_imgo_size(u32 fmt, unsigned int index,
 	return -EINVAL;
 }
 
-static int mtk_isp5_profile_for_rrzo_idx(u32 fmt, unsigned int index,
-					 enum mtk_isp5_sensor_id *id)
+static int mtk_isp5_rrzo_size(u32 fmt, unsigned int index,
+			      unsigned int *width, unsigned int *height)
 {
-	unsigned int seen = 0;
-	int i;
+	unsigned int seen = 0, stride;
+	unsigned int profile;
 
-	for (i = 0; i < MTK_ISP5_SENSOR_MAX; i++) {
-		if (mtk_isp5_profiles[i].rrzo_fourcc != fmt)
+	for (profile = 0; profile < MTK_ISP5_SENSOR_MAX; profile++) {
+		if (mtk_isp5_profiles[profile].rrzo_fourcc != fmt)
 			continue;
-		if (seen == index) {
-			*id = i;
+		if (seen++ == index) {
+			mtk_isp5_rrzo_geometry(profile, NULL, width, height, &stride);
 			return 0;
 		}
-		seen++;
+	}
+	if (mtk_isp5_rrzo_primary && seen == index &&
+	    fmt == mtk_isp5_profiles[MTK_ISP5_SENSOR_OV16A10].rrzo_fourcc) {
+		*width = MTK_ISP5_RRZO_VIDEO_WIDTH;
+		*height = MTK_ISP5_RRZO_VIDEO_HEIGHT;
+		return 0;
 	}
 	return -EINVAL;
 }
@@ -3719,7 +3737,6 @@ static int mtk_isp5_enum_framesizes(struct file *file, void *fh,
 				    struct v4l2_frmsizeenum *fsize)
 {
 	struct mtk_isp5_port *port = video_drvdata(file);
-	enum mtk_isp5_sensor_id id;
 	unsigned int width = port->width;
 	unsigned int height = port->height;
 	unsigned int stride;
@@ -3728,10 +3745,8 @@ static int mtk_isp5_enum_framesizes(struct file *file, void *fh,
 		if (mtk_isp5_imgo_size(fsize->pixel_format, fsize->index, &width, &height))
 			return -EINVAL;
 	} else if (port->id == MTK_ISP5_PORT_RRZO) {
-		if (mtk_isp5_profile_for_rrzo_idx(fsize->pixel_format,
-						  fsize->index, &id))
+		if (mtk_isp5_rrzo_size(fsize->pixel_format, fsize->index, &width, &height))
 			return -EINVAL;
-		mtk_isp5_rrzo_geometry(id, &width, &height, &stride);
 	} else if (port->id == MTK_ISP5_PORT_CRZO) {
 		if (fsize->index || fsize->pixel_format != V4L2_PIX_FMT_YUYV)
 			return -EINVAL;
@@ -3808,7 +3823,7 @@ static void mtk_isp5_fill_fmt(struct mtk_isp5_port *port,
 		else
 			id = MTK_ISP5_SENSOR_IMX355;
 		fmt = mtk_isp5_profiles[id].rrzo_fourcc;
-		mtk_isp5_rrzo_geometry(id, &width, &height, &stride);
+		mtk_isp5_rrzo_geometry(id, pix, &width, &height, &stride);
 	} else if (port->id == MTK_ISP5_PORT_CRZO) {
 		fmt = V4L2_PIX_FMT_YUYV;
 		mtk_isp5_crzo_geometry(mtk_isp5_current_profile(isp, port),
@@ -3897,6 +3912,9 @@ static int mtk_isp5_s_fmt(struct file *file, void *fh, struct v4l2_format *f)
 
 	/* IMGO/RRZO encode the sensor profile in the Bayer-order fourcc. */
 	mtk_isp5_fill_fmt(port, &f->fmt.pix);
+	if (port->id == MTK_ISP5_PORT_RRZO && port->isp->streaming && port->isp->binned &&
+	    (old.width != f->fmt.pix.width || old.height != f->fmt.pix.height))
+		return -EBUSY;
 	port->pix = f->fmt.pix;
 
 	ret = mtk_isp5_alloc_drop(port);
@@ -4475,7 +4493,7 @@ static int mtk_isp5_probe(struct platform_device *pdev)
 						V4L2_PIX_FMT_SRGGB10P);
 		if (ret)
 			goto err_v4l2;
-		mtk_isp5_rrzo_geometry(MTK_ISP5_SENSOR_IMX355, &width, &height, &stride);
+		mtk_isp5_rrzo_geometry(MTK_ISP5_SENSOR_IMX355, NULL, &width, &height, &stride);
 		ret = mtk_isp5_register_port(isp,
 					     &isp->ports[MTK_ISP5_PORT_RRZO],
 					     MTK_ISP5_PORT_RRZO,

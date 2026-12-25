@@ -1,0 +1,125 @@
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/media/mediatek,mt6853-vcodec.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6853 video encoder and decoder
+
+maintainers:
+  - Osilvfe <osilvfe@gmail.com>
+
+description: |
+  The encoder and decoder are independently powered. The video encoder
+  shares LARB7 with JPEG, whereas the decoder has its own LARB4. Both
+  engines use a reserved DMA pool addressable with 32-bit bus addresses.
+
+properties:
+  compatible:
+    enum:
+      - mediatek,mt6853-vcodec-dec
+      - mediatek,mt6853-vcodec-enc
+
+  reg:
+    minItems: 1
+    maxItems: 9
+
+  reg-names:
+    items:
+      - const: vld
+      - const: vld-top
+      - const: mc
+      - const: avc-vld
+      - const: mv
+      - const: pp
+      - const: misc
+      - const: ufo
+      - const: larb4
+
+  interrupts:
+    maxItems: 1
+
+  clocks:
+    minItems: 2
+    maxItems: 6
+
+  clock-names:
+    minItems: 2
+    maxItems: 6
+
+  vcore-supply:
+    description: Core rail shared by the multimedia engines.
+
+  mediatek,larb7:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: LARB7 register bank shared with the JPEG encoder.
+
+  memory-region:
+    maxItems: 1
+
+  power-domains:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - clocks
+  - clock-names
+  - power-domains
+  - memory-region
+
+allOf:
+  - if:
+      properties:
+        compatible:
+          const: mediatek,mt6853-vcodec-dec
+    then:
+      properties:
+        reg:
+          minItems: 9
+        clocks:
+          maxItems: 2
+        clock-names:
+          items:
+            - const: larb
+            - const: vdec
+        mediatek,larb7: false
+        vcore-supply: false
+      required:
+        - reg-names
+    else:
+      properties:
+        reg:
+          maxItems: 1
+        reg-names: false
+        clocks:
+          oneOf:
+            - minItems: 3
+              maxItems: 3
+            - minItems: 6
+              maxItems: 6
+        clock-names:
+          minItems: 3
+          items:
+            - const: larb
+            - const: gals
+            - const: venc
+            - const: selector
+            - const: idle
+            - const: video
+      if:
+        properties:
+          clocks:
+            minItems: 6
+      then:
+        properties:
+          clock-names:
+            minItems: 6
+      else:
+        properties:
+          clock-names:
+            maxItems: 3
+      required:
+        - mediatek,larb7
+
+additionalProperties: false

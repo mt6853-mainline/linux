@@ -12,6 +12,20 @@ config VIDEO_MT6853_VENC
 	  This experimental driver supports one privileged stream at
 	  a time. The module is called mt6853-venc.
 
+config VIDEO_MT6853_VDEC
+	tristate "MediaTek MT6853 restricted H.264 decoder"
+	depends on ARCH_MEDIATEK && OF && DMA_CMA
+	depends on V4L_MEM2MEM_DRIVERS && VIDEO_DEV && PM
+	select MFD_SYSCON
+	select V4L2_MEM2MEM_DEV
+	select VIDEOBUF2_VMALLOC
+	help
+	  Experimental V4L2 mem2mem decoder for trusted single-slice
+	  H.264 Baseline IDR/P streams produced by the MT6853 encoder.
+	  Requires CAP_SYS_RAWIO and a reserved CMA pool.
+	  There is no IOMMU isolation. Do not feed untrusted streams.
+	  The module is called mt6853-vdec.
+
 config VIDEO_MEDIATEK_VCODEC_SCP
 	bool
 

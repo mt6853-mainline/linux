@@ -1147,10 +1147,6 @@
 			richtek,mivr-microvolt = <4400000>;
 			richtek,eoc-current-microamp = <150000>;
 			richtek,precharge-current-microamp = <200000>;
-			monitored-battery = <&battery>;
-			io-channels = <&pmic_adc MT6359_AUXADC_VBAT>,
-				      <&pmic_adc MT6359_AUXADC_IBAT>;
-			io-channel-names = "vbat", "ibat";
 
 			otg_vbus_regulator: usb-otg-vbus-regulator {
 				regulator-name = "usb-otg-vbus";

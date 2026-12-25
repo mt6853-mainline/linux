@@ -3827,9 +3827,7 @@ static int mtk_isp5_enum_unique_fourccs(bool rrzo, u32 *fmts,
 
 static bool mtk_isp5_mbus_code_supported(u32 code)
 {
-	return !code || code == MEDIA_BUS_FMT_SRGGB10_1X10 ||
-	       code == MEDIA_BUS_FMT_SBGGR10_1X10 ||
-	       code == MEDIA_BUS_FMT_Y10_1X10;
+	return !code || mtk_isp5_profile_by_mbus_code(code) >= 0;
 }
 
 static int mtk_isp5_enum_fmt(struct file *file, void *fh,
@@ -3874,7 +3872,8 @@ static int mtk_isp5_enum_fmt(struct file *file, void *fh,
 		if (f->index)
 			return -EINVAL;
 		if (port->id == MTK_ISP5_PORT_AFO && f->mbus_code &&
-		    f->mbus_code != MEDIA_BUS_FMT_SBGGR10_1X10)
+		    f->mbus_code != MEDIA_BUS_FMT_SBGGR10_1X10 &&
+		    f->mbus_code != MEDIA_BUS_FMT_SGRBG10_1X10)
 			return -EINVAL;
 		f->pixelformat = port->pix.pixelformat;
 	}
@@ -3895,17 +3894,45 @@ static int mtk_isp5_enum_fmt(struct file *file, void *fh,
 	else if (f->pixelformat == V4L2_PIX_FMT_SRGGB10_FGBAYER10)
 		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp Bayer RGGB",
 			sizeof(f->description));
+	else if (f->pixelformat == V4L2_PIX_FMT_SGRBG10_FGBAYER10)
+		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp Bayer GRBG",
+			sizeof(f->description));
+	else if (f->pixelformat == V4L2_PIX_FMT_SGBRG10_FGBAYER10)
+		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp Bayer GBRG",
+			sizeof(f->description));
 	else if (f->pixelformat == V4L2_PIX_FMT_Y10_FGBAYER10)
 		strscpy(f->description, "MTK ISP5 FG_BAYER10 15bpp mono",
 			sizeof(f->description));
 	return 0;
 }
 
-static int mtk_isp5_imgo_size(u32 fmt, unsigned int index,
-			       unsigned int *width, unsigned int *height)
+static int mtk_isp5_imgo_size(struct mtk_isp5 *isp, u32 fmt, unsigned int index,
+			      unsigned int *width, unsigned int *height)
 {
+	enum mtk_isp5_sensor_id active;
 	unsigned int seen = 0;
 	int i;
+
+	if (mtk_isp5_enabled_profile(isp, &active) == 1) {
+		const struct mtk_isp5_profile *profile = &mtk_isp5_profiles[active];
+
+		if (mtk_isp5_imgo_fourcc(active) != fmt)
+			return -EINVAL;
+		if (seen++ == index) {
+			*width = profile->imgo_width;
+			*height = profile->imgo_height;
+			return 0;
+		}
+		if (mtk_isp5_unpacked && profile->still_height &&
+		    (profile->still_width != profile->imgo_width ||
+		     profile->still_height != profile->imgo_height) &&
+		    seen++ == index) {
+			*width = profile->still_width;
+			*height = profile->still_height;
+			return 0;
+		}
+		return -EINVAL;
+	}
 
 	for (i = 0; i < MTK_ISP5_SENSOR_MAX; i++) {
 		const struct mtk_isp5_profile *profile = &mtk_isp5_profiles[i];
@@ -3917,7 +3944,10 @@ static int mtk_isp5_imgo_size(u32 fmt, unsigned int index,
 			*height = profile->imgo_height;
 			return 0;
 		}
-		if (mtk_isp5_unpacked && profile->still_height && seen++ == index) {
+		if (mtk_isp5_unpacked && profile->still_height &&
+		    (profile->still_width != profile->imgo_width ||
+		     profile->still_height != profile->imgo_height) &&
+		    seen++ == index) {
 			*width = profile->still_width;
 			*height = profile->still_height;
 			return 0;
@@ -3926,11 +3956,21 @@ static int mtk_isp5_imgo_size(u32 fmt, unsigned int index,
 	return -EINVAL;
 }
 
-static int mtk_isp5_profile_for_rrzo_idx(u32 fmt, unsigned int index,
+static int mtk_isp5_profile_for_rrzo_idx(struct mtk_isp5 *isp, u32 fmt,
+					 unsigned int index,
 					 enum mtk_isp5_sensor_id *id)
 {
+	enum mtk_isp5_sensor_id active;
 	unsigned int seen = 0;
 	int i;
+
+	if (mtk_isp5_enabled_profile(isp, &active) == 1) {
+		if (!index && mtk_isp5_profiles[active].rrzo_fourcc == fmt) {
+			*id = active;
+			return 0;
+		}
+		return -EINVAL;
+	}
 
 	for (i = 0; i < MTK_ISP5_SENSOR_MAX; i++) {
 		if (mtk_isp5_profiles[i].rrzo_fourcc != fmt)
@@ -3954,10 +3994,11 @@ static int mtk_isp5_enum_framesizes(struct file *file, void *fh,
 	unsigned int stride;
 
 	if (port->id == MTK_ISP5_PORT_IMGO) {
-		if (mtk_isp5_imgo_size(fsize->pixel_format, fsize->index, &width, &height))
+		if (mtk_isp5_imgo_size(port->isp, fsize->pixel_format,
+				       fsize->index, &width, &height))
 			return -EINVAL;
 	} else if (port->id == MTK_ISP5_PORT_RRZO) {
-		if (mtk_isp5_profile_for_rrzo_idx(fsize->pixel_format,
+		if (mtk_isp5_profile_for_rrzo_idx(port->isp, fsize->pixel_format,
 						  fsize->index, &id))
 			return -EINVAL;
 		mtk_isp5_rrzo_geometry(id, &width, &height, &stride);

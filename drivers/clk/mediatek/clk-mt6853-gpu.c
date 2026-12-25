@@ -106,6 +106,24 @@ static const char * const venc_parents[] = {
 	"univpll_d4", "univpll_d5", "univpll_d5_d2", "mainpll_d5",
 };
 
+static const char * const dsp_parents[] = {
+	"tck_26m_mx9_ck", "mainpll_d9", "univpll_d4_d2", "univpll_d5",
+	"univpll_d4", "univpll_d6", "mainpll_d3", "univpll_d3",
+};
+
+static const char * const dsp_core_parents[] = {
+	"tck_26m_mx9_ck", "npupll_ck", "mainpll_d4_d2", "mainpll_d4",
+	"univpll_d4", "mainpll_d3", "univpll_d3", "univpll_d4_d2",
+};
+
+static const char * const dsp1_npupll_parents[] = { "dsp1_sel", "npupll_ck" };
+static const char * const dsp2_npupll_parents[] = { "dsp2_sel", "npupll_ck" };
+
+static const char * const ipu_if_parents[] = {
+	"tck_26m_mx9_ck", "univpll_d6_d2", "mainpll_d4_d2", "univpll_d4_d2",
+	"univpll_d6", "mainpll_d4", "tvdpll_ck", "univpll_d4",
+};
+
 static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D2, "univpll_d2", "univpll", 1, 2, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D7_D2, "mainpll_d7_d2", "mainpll", 1, 14, 0),
@@ -172,6 +190,14 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR(CLK_TOP_VENC, "venc_ck", "venc_sel", 1, 1),
 	FACTOR(CLK_TOP_UNIVPLL_D5_D4, "univpll_d5_d4", "univpll", 1, 20),
 	FACTOR(CLK_TOP_VDEC, "vdec_ck", "vdec_sel", 1, 1),
+	FACTOR_FLAGS(CLK_TOP_MAINPLL_D3, "mainpll_d3", "mainpll", 1, 3, 0),
+	FACTOR_FLAGS(CLK_TOP_MAINPLL_D9, "mainpll_d9", "mainpll", 1, 9, 0),
+	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D3, "univpll_d3", "univpll", 1, 3, 0),
+	FACTOR_FLAGS(CLK_TOP_NPUPLL, "npupll_ck", "npupll", 1, 1, 0),
+	FACTOR(CLK_TOP_DSP, "dsp_ck", "dsp_sel", 1, 1),
+	FACTOR(CLK_TOP_DSP1, "dsp1_ck", "dsp1_npupll_sel", 1, 1),
+	FACTOR(CLK_TOP_DSP2, "dsp2_ck", "dsp2_npupll_sel", 1, 1),
+	FACTOR(CLK_TOP_IPU_IF, "ipu_if_ck", "ipu_if_sel", 1, 1),
 };
 
 static const struct mtk_mux mt6853_top_muxes[] = {
@@ -181,6 +207,18 @@ static const struct mtk_mux mt6853_top_muxes[] = {
 	MUX_GATE_CLR_SET_UPD_FLAGS(CLK_TOP_DPMAIF_MAIN_SEL, "dpmaif_main_sel",
 				 dpmaif_main_parents, 0xe0, 0xe4, 0xe8,
 				 24, 3, 31, 0x8, 24, CLK_SET_RATE_NO_REPARENT),
+	MUX_CLR_SET_UPD(CLK_TOP_DSP_SEL, "dsp_sel", dsp_parents,
+			0x40, 0x44, 0x48, 0, 3, 0x4, 12),
+	MUX_CLR_SET_UPD(CLK_TOP_DSP1_SEL, "dsp1_sel", dsp_core_parents,
+			0x40, 0x44, 0x48, 8, 3, 0x4, 13),
+	MUX_CLR_SET(CLK_TOP_DSP1_NPUPLL_SEL, "dsp1_npupll_sel", dsp1_npupll_parents,
+		    0x40, 0x44, 0x48, 11, 1),
+	MUX_CLR_SET_UPD(CLK_TOP_DSP2_SEL, "dsp2_sel", dsp_core_parents,
+			0x40, 0x44, 0x48, 16, 3, 0x4, 14),
+	MUX_CLR_SET(CLK_TOP_DSP2_NPUPLL_SEL, "dsp2_npupll_sel", dsp2_npupll_parents,
+		    0x40, 0x44, 0x48, 19, 1),
+	MUX_CLR_SET_UPD(CLK_TOP_IPU_IF_SEL, "ipu_if_sel", ipu_if_parents,
+			0x50, 0x54, 0x58, 8, 3, 0x4, 17),
 	MUX_CLR_SET_UPD(CLK_TOP_MFG_REF_SEL, "mfg_ref_sel", mfg_ref_parents,
 			0x50, 0x54, 0x58, 16, 2, 0x4, 18),
 	MUX_CLR_SET(CLK_TOP_MFG_PLL_SEL, "top_mfg", mfg_pll_parents,

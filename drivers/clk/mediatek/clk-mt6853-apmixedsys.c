@@ -88,6 +88,8 @@ static const struct mtk_pll_data mt6853_plls[] = {
 		   &mt6853_shared_pll_ops),
 	MT6853_PLL(CLK_APMIXED_TVDPLL, "tvdpll", 0x380, 0,
 		   &mt6853_shared_pll_ops),
+	MT6853_PLL(CLK_APMIXED_NPUPLL, "npupll", 0x3b4, 0,
+		   &mt6853_shared_pll_ops),
 };
 
 static int mt6853_apmixed_probe(struct platform_device *pdev)

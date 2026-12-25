@@ -223,7 +223,7 @@ struct mtk_jpeg_dev {
 	void			*alloc_ctx;
 	struct video_device	*vdev;
 	void __iomem		*reg_base;
-	void __iomem		*larb;
+	struct regmap		*larb;
 	struct clk_bulk_data	*clks;
 	int			num_clks;
 	struct delayed_work job_timeout_work;

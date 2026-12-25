@@ -26,6 +26,7 @@
 #include <media/videobuf2-core.h>
 #include <media/videobuf2-dma-contig.h>
 
+#include "../mt6853-larb7.h"
 #include "mtk_jpeg_enc_hw.h"
 #include "mtk_jpeg_dec_hw.h"
 #include "mtk_jpeg_core.h"
@@ -1125,28 +1126,31 @@ static int mtk_jpeg_queue_init(void *priv, struct vb2_queue *src_vq,
 	return ret;
 }
 
-static int mt6853_jpeg_init_larb(void __iomem *larb)
+static struct regmap *mt6853_jpeg_larb(struct platform_device *pdev)
+{
+	static const struct regmap_config config = {
+		.reg_bits = 32,
+		.val_bits = 32,
+		.reg_stride = 4,
+		.max_register = 0xffc,
+	};
+	struct device *dev = &pdev->dev;
+	void __iomem *base;
+
+	if (of_property_present(dev->of_node, "mediatek,larb7"))
+		return syscon_regmap_lookup_by_phandle(dev->of_node, "mediatek,larb7");
+
+	base = devm_platform_ioremap_resource_byname(pdev, "larb7");
+	if (IS_ERR(base))
+		return ERR_CAST(base);
+	return devm_regmap_init_mmio(dev, base, &config);
+}
+
+static int mt6853_jpeg_init_larb(struct regmap *larb)
 {
 	static const u8 outstanding[] = { 4, 4, 1, 4 };
-	unsigned int port;
-	u32 val;
-	int ret;
 
-	writel(readl(larb + 0xc) & ~BIT(0), larb + 0xc);
-	ret = readl_poll_timeout(larb + 0xc, val, !(val & BIT(16)), 10, 10000);
-	if (ret)
-		return ret;
-
-	for (port = 0; port < ARRAY_SIZE(outstanding); port++) {
-		unsigned int offset = (9 + port) * 4;
-
-		writel(outstanding[port], larb + 0x200 + offset);
-		val = readl(larb + 0x380 + offset);
-		writel((val & ~GENMASK(8, 4) & ~BIT(0)) | BIT(5),
-		       larb + 0x380 + offset);
-	}
-
-	return 0;
+	return mt6853_larb7_setup(larb, 9, outstanding, ARRAY_SIZE(outstanding));
 }
 
 static void mtk_jpeg_set_default_params(struct mtk_jpeg_ctx *ctx)
@@ -1315,7 +1319,7 @@ static int mtk_jpeg_single_core_init(struct platform_device *pdev,
 	}
 
 	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6853-jpgenc")) {
-		jpeg->larb = devm_platform_ioremap_resource_byname(pdev, "larb7");
+		jpeg->larb = mt6853_jpeg_larb(pdev);
 		if (IS_ERR(jpeg->larb))
 			return PTR_ERR(jpeg->larb);
 		ret = dma_set_mask_and_coherent(jpeg->dev, DMA_BIT_MASK(32));

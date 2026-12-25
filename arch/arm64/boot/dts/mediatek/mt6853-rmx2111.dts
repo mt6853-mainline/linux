@@ -637,6 +637,16 @@
 		};
 	};
 
+	i2c7_pins: i2c7-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(111) | 1)>,
+				 <(MTK_PIN_NO(112) | 1)>;
+			input-enable;
+			input-schmitt-enable;
+			bias-pull-up;
+		};
+	};
+
 	i2c1_pins: i2c1-pins {
 		pins {
 			pinmux = <(MTK_PIN_NO(99) | 1)>,
@@ -1139,9 +1149,8 @@
 			richtek,precharge-current-microamp = <200000>;
 			monitored-battery = <&battery>;
 			io-channels = <&pmic_adc MT6359_AUXADC_VBAT>,
-				      <&pmic_adc MT6359_AUXADC_IBAT>,
-				      <&pmic_adc MT6359_AUXADC_BAT_TEMP>;
-			io-channel-names = "vbat", "ibat", "temp";
+				      <&pmic_adc MT6359_AUXADC_IBAT>;
+			io-channel-names = "vbat", "ibat";
 
 			otg_vbus_regulator: usb-otg-vbus-regulator {
 				regulator-name = "usb-otg-vbus";
@@ -1297,8 +1306,16 @@
 };
 
 &i2c7 {
-	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7_pins>;
+	clock-frequency = <100000>;
 	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "ti,bq27541";
+		reg = <0x55>;
+		monitored-battery = <&battery>;
+	};
 };
 
 &keypad {

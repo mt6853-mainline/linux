@@ -31,9 +31,14 @@ properties:
       - description: Local arbiter for physical DMA on MT6853
 
   reg-names:
+    minItems: 1
     items:
       - const: jpgenc
       - const: larb7
+
+  mediatek,larb7:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: LARB7 register bank shared with the MT6853 video encoder.
 
   memory-region:
     maxItems: 1
@@ -79,9 +84,21 @@ allOf:
           contains:
             const: mediatek,mt6853-jpgenc
     then:
+      oneOf:
+        - properties:
+            reg:
+              maxItems: 1
+            reg-names:
+              maxItems: 1
+          required:
+            - mediatek,larb7
+        - properties:
+            reg:
+              minItems: 2
+            reg-names:
+              minItems: 2
+            mediatek,larb7: false
       properties:
-        reg:
-          minItems: 2
         clocks:
           minItems: 3
         clock-names:
@@ -95,6 +112,7 @@ allOf:
         reg:
           maxItems: 1
         reg-names: false
+        mediatek,larb7: false
         clocks:
           maxItems: 1
         clock-names:

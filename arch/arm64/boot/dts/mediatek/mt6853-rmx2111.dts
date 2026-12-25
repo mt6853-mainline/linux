@@ -1367,6 +1367,11 @@
 	/delete-node/ opp-850000000;
 	/delete-node/ opp-932000000;
 	/delete-node/ opp-950000000;
+
+	opp-800000000 {
+		opp-hz = /bits/ 64 <800000000>;
+		opp-microvolt = <775000>;
+	};
 };
 
 &dsi0 {

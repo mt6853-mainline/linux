@@ -161,9 +161,53 @@
 		regulator-always-on;
 	};
 
+	cam0_vcama: regulator-cam0-vcama {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0-vcama";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 91 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_vcama_pins>;
+	};
+
+	cam0_vcamd: regulator-cam0-vcamd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0-vcamd";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpio = <&pio 55 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_vcamd_pins>;
+	};
+
+	cam1_vcamd: regulator-cam1-vcamd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1-vcamd";
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		gpio = <&pio 133 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_vcamd_pins>;
+	};
+
+	cam_aux_vcama: regulator-cam-aux-vcama {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-aux-vcama";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpio = <&pio 59 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_aux_vcama_pins>;
+	};
+
 	chosen {
 		stdout-path = "serial0:921600n1";
-		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused";
+		bootargs = "earlycon console=ttyS0,921600n1 console=tty0 rdinit=/init ignore_loglevel clk_ignore_unused mtk_isp5.rrzo_primary=1";
 	};
 
 	panel_io: regulator-panel-io {
@@ -540,6 +584,9 @@
 };
 
 &pio {
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_aux_mclk_pins>;
+
 	touch_spi_pins: touch-spi-pins {
 		pins-miso {
 			pinmux = <(MTK_PIN_NO(12) | 2)>;
@@ -685,8 +732,8 @@
 	};
 
 	/*
-	 * cam1 (front, IMX355): MCLK on GPIO52 (CMMCLK3), reset on GPIO60
-	 * (RESET_B, active low).  The sensor driver owns the reset GPIO.
+	 * cam1 (front, S5K3P9SP): MCLK on GPIO52 (CMMCLK3 -> CAMTG4),
+	 * reset on GPIO60 (active low).
 	 */
 	cam1_pins: cam1-pins {
 		pins-mclk {
@@ -699,9 +746,8 @@
 	};
 
 	/*
-	 * cam0 (rear, OV16A10): MCLK on GPIO49 (CMMCLK0), reset on GPIO54
-	 * (active low, owned by the sensor driver), AVDD load-switch enable
-	 * on GPIO53.
+	 * cam0 (rear main, S5KGM1ST): MCLK on GPIO49 (CMMCLK0 -> CAMTG),
+	 * reset on GPIO54 (active low).
 	 */
 	cam0_pins: cam0-pins {
 		pins-mclk {
@@ -713,7 +759,7 @@
 		};
 	};
 
-	/* cam2 (rear aux, GC02M1B mono): MCLK GPIO50 (CMMCLK1 -> CAMTG2),
+	/* cam2 (rear ultrawide, HI846): MCLK GPIO50 (CMMCLK1 -> CAMTG2),
 	 * reset GPIO56 (active low). */
 	cam2_pins: cam2-pins {
 		pins-mclk {
@@ -726,23 +772,53 @@
 		};
 	};
 
-	/* cam3 (rear aux, GC02K0): MCLK GPIO51 (CMMCLK2 -> CAMTG3),
-	 * reset GPIO58 (active low). */
-	cam3_pins: cam3-pins {
+	/* cam3 (rear macro, GC02K0) and cam4 (rear mono, OV02B1B) share
+	 * MCLK GPIO51 (CMMCLK2 -> CAMTG3). */
+	cam_aux_mclk_pins: cam-aux-mclk-pins {
 		pins-mclk {
 			pinmux = <(MTK_PIN_NO(51) | 1)>;
 		};
+	};
 
+	cam3_rst_pins: cam3-rst-pins {
 		pins-rst {
 			pinmux = <(MTK_PIN_NO(58) | 0)>;
 		};
 	};
 
-	cam0_ldo_pins: cam0-ldo-pins {
-		pins {
+	cam4_rst_pins: cam4-rst-pins {
+		pins-rst {
 			pinmux = <(MTK_PIN_NO(53) | 0)>;
-			drive-strength = <10>;
-			output-high;
+		};
+	};
+
+	cam0_vcama_pins: cam0-vcama-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(91) | 0)>;
+		};
+	};
+
+	cam0_vcamd_pins: cam0-vcamd-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(55) | 0)>;
+		};
+	};
+
+	cam1_vcamd_pins: cam1-vcamd-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(133) | 0)>;
+		};
+	};
+
+	cam_aux_vcama_pins: cam-aux-vcama-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(59) | 0)>;
+		};
+	};
+
+	cam_mipi_switch_pins: cam-mipi-switch-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(38) | 0)>;
 		};
 	};
 
@@ -1111,10 +1187,231 @@
 	};
 };
 
-/* Camera nodes disabled for initial RMX2111 bring-up (different sensors from PECM30). */
+/* Camera buses (RMX2111 / Project 20611):
+ * cam0 (s5kgm1st), AF (dw9800k/B0954P65AF), cam3 (gc02k0) on i2c2;
+ * cam1 (s5k3p9sp) and cam4 (ov02b1b) on i2c4; cam2 (hi846) on i2c8.
+ */
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c2_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	s5kgm1st: camera-sensor@2d {
+		compatible = "samsung,s5kgm1st";
+		reg = <0x2d>;
+		clocks = <&topckgen CLK_TOP_CAMTG>;
+		clock-names = "mclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam0_vcama>;
+		dvdd-supply = <&cam0_vcamd>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		lens-focus = <&camera_main_af>;
+		reset-gpios = <&pio 54 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam0_pins>;
+		rotation = <90>;
+		orientation = <1>;
+		status = "okay";
+
+		port {
+			s5kgm1st_out_isp: endpoint {
+				remote-endpoint = <&cam1_in_s5kgm1st>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <576000000>;
+			};
+		};
+	};
+
+	camera_main_af: dw9800k@c {
+		compatible = "dongwoon,dw9800k";
+		reg = <0x0c>;
+		vdd-supply = <&mt6360_ldo2>;
+		status = "okay";
+	};
+
+	gc02k0: camera-sensor@37 {
+		compatible = "galaxycore,gc02k0";
+		reg = <0x37>;
+		clocks = <&topckgen CLK_TOP_CAMTG3>;
+		clock-names = "mclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_aux_vcama>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 58 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam3_rst_pins>;
+		rotation = <90>;
+		orientation = <1>;
+		status = "okay";
+
+		port {
+			gc02k0_out_isp: endpoint {
+				remote-endpoint = <&cam1_in_gc02k0>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <328000000>;
+			};
+		};
+	};
+};
+
+&i2c4 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c4_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	s5k3p9sp: camera-sensor@10 {
+		compatible = "samsung,s5k3p9sp";
+		reg = <0x10>;
+		clocks = <&topckgen CLK_TOP_CAMTG4>;
+		clock-names = "mclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG4_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_aux_vcama>;
+		dvdd-supply = <&cam1_vcamd>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam1_pins>;
+		rotation = <270>;
+		orientation = <0>;
+		status = "okay";
+
+		port {
+			s5k3p9sp_out_isp: endpoint {
+				remote-endpoint = <&cam1_in_s5k3p9sp>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2 3 4>;
+				link-frequencies = /bits/ 64 <336000000>;
+			};
+		};
+	};
+
+	ov02b1b: camera-sensor@3d {
+		compatible = "ovti,ov02b1b";
+		reg = <0x3d>;
+		clocks = <&topckgen CLK_TOP_CAMTG3>;
+		clock-names = "mclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG3_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_aux_vcama>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 53 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam4_rst_pins>;
+		rotation = <90>;
+		orientation = <1>;
+		status = "okay";
+
+		port {
+			ov02b1b_out_isp: endpoint {
+				remote-endpoint = <&cam1_in_ov02b1b>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1>;
+				link-frequencies = /bits/ 64 <330000000>;
+			};
+		};
+	};
+};
+
+&i2c8 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c8_pins>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	hi846: camera-sensor@22 {
+		compatible = "hynix,hi846-24m";
+		reg = <0x22>;
+		clocks = <&topckgen CLK_TOP_CAMTG2>;
+		clock-names = "mclk";
+		assigned-clocks = <&topckgen CLK_TOP_CAMTG2_SEL>;
+		assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_192M_D8>;
+		avdd-supply = <&cam_aux_vcama>;
+		dvdd-supply = <&mt6359_vcn13_ldo_reg>;
+		dovdd-supply = <&mt6359_vcamio_ldo_reg>;
+		reset-gpios = <&pio 56 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam2_pins>;
+		rotation = <90>;
+		orientation = <1>;
+		status = "okay";
+
+		port {
+			hi846_out_isp: endpoint {
+				remote-endpoint = <&cam1_in_hi846>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <720000000>;
+			};
+		};
+	};
+};
+
 &cam1 {
-	status = "disabled";
+	status = "okay";
+	memory-region = <&cam0_cma>;
+	mipi-switch-gpios = <&pio 38 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&cam_mipi_switch_pins>;
 	/delete-node/ port;
+
+	port {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cam1_in_s5kgm1st: endpoint@0 {
+			reg = <0>;
+			remote-endpoint = <&s5kgm1st_out_isp>;
+		};
+
+		cam1_in_s5k3p9sp: endpoint@1 {
+			reg = <1>;
+			remote-endpoint = <&s5k3p9sp_out_isp>;
+		};
+
+		cam1_in_gc02k0: endpoint@2 {
+			reg = <2>;
+			remote-endpoint = <&gc02k0_out_isp>;
+		};
+
+		cam1_in_hi846: endpoint@3 {
+			reg = <3>;
+			remote-endpoint = <&hi846_out_isp>;
+		};
+
+		cam1_in_ov02b1b: endpoint@4 {
+			reg = <4>;
+			remote-endpoint = <&ov02b1b_out_isp>;
+		};
+	};
+};
+
+&cam2 {
+	status = "okay";
+};
+
+&imgsys1_clk {
+	status = "okay";
+};
+
+&imgsys2_clk {
+	status = "okay";
+};
+
+&dip {
+	memory-region = <&cam0_cma>;
+	status = "okay";
+};
+
+&jpegenc {
+	memory-region = <&cam0_cma>;
+	status = "okay";
 };
 
 &i2c5 {

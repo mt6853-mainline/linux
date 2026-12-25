@@ -24,6 +24,32 @@ static const struct mtk_gate_regs mt6853_imgsys_cg_regs = {
 	GATE_MTK(_id, _name, "venc_ck", &mt6853_imgsys_cg_regs, _shift, \
 		 &mtk_clk_gate_ops_setclr_inv_no_read)
 
+static const struct mtk_gate_regs mt6853_vdec_regs = {
+	.set_ofs = 0x0,
+	.clr_ofs = 0x4,
+	.sta_ofs = 0x0,
+};
+
+static const struct mtk_gate_regs mt6853_vdec_larb_regs = {
+	.set_ofs = 0x8,
+	.clr_ofs = 0xc,
+	.sta_ofs = 0x8,
+};
+
+static const struct mtk_gate mt6853_vdec_clks[] = {
+	GATE_MTK(CLK_VDEC_CKEN, "vdec_core", "vdec_ck", &mt6853_vdec_regs, 0,
+		 &mtk_clk_gate_ops_setclr_inv_no_read),
+	GATE_MTK(CLK_VDEC_ACTIVE, "vdec_active", "vdec_ck", &mt6853_vdec_regs, 4,
+		 &mtk_clk_gate_ops_setclr_inv_no_read),
+	GATE_MTK(CLK_VDEC_LARB1_CKEN, "vdec_larb", "vdec_ck", &mt6853_vdec_larb_regs,
+		 0, &mtk_clk_gate_ops_setclr_inv_no_read),
+};
+
+static const struct mtk_clk_desc mt6853_vdec_desc = {
+	.clks = mt6853_vdec_clks,
+	.num_clks = ARRAY_SIZE(mt6853_vdec_clks),
+};
+
 static const struct mtk_gate mt6853_venc_clks[] = {
 	GATE_VENC(CLK_VENC_SET0_LARB, "venc_larb", 0),
 	GATE_VENC(CLK_VENC_SET1_VENC, "venc_core", 4),
@@ -67,6 +93,7 @@ static const struct mtk_clk_desc mt6853_imgsys2_desc = {
 static const struct of_device_id mt6853_imgsys_match[] = {
 	{ .compatible = "mediatek,mt6853-imgsys1", .data = &mt6853_imgsys1_desc },
 	{ .compatible = "mediatek,mt6853-imgsys2", .data = &mt6853_imgsys2_desc },
+	{ .compatible = "mediatek,mt6853-vdecsys", .data = &mt6853_vdec_desc },
 	{ .compatible = "mediatek,mt6853-vencsys", .data = &mt6853_venc_desc },
 	{ }
 };
@@ -82,5 +109,5 @@ static struct platform_driver mt6853_imgsys_driver = {
 };
 module_platform_driver(mt6853_imgsys_driver);
 
-MODULE_DESCRIPTION("MediaTek MT6853 IMGSYS and VENCSYS clock gates");
+MODULE_DESCRIPTION("MediaTek MT6853 IMGSYS and video codec clock gates");
 MODULE_LICENSE("GPL");

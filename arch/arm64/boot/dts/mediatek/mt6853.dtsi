@@ -539,6 +539,15 @@
 					#power-domain-cells = <0>;
 				};
 
+				power-domain@MT6853_POWER_DOMAIN_VDEC {
+					reg = <MT6853_POWER_DOMAIN_VDEC>;
+					clocks = <&topckgen CLK_TOP_VDEC_SEL>,
+						 <&vdecsys CLK_VDEC_CKEN>,
+						 <&vdecsys CLK_VDEC_LARB1_CKEN>;
+					clock-names = "vdec", "vdec-0", "vdec-1";
+					#power-domain-cells = <0>;
+				};
+
 				power-domain@MT6853_POWER_DOMAIN_VENC {
 					reg = <MT6853_POWER_DOMAIN_VENC>;
 					clocks = <&topckgen CLK_TOP_VENC_SEL>,
@@ -1493,6 +1502,35 @@
 				dsi0_out: endpoint {
 				};
 			};
+		};
+
+		vdec: video-codec@16020000 {
+			compatible = "mediatek,mt6853-vcodec-dec";
+			reg = <0x0 0x16020000 0x0 0x400>,
+			      <0x0 0x16020800 0x0 0x800>,
+			      <0x0 0x16021000 0x0 0x1000>,
+			      <0x0 0x16022000 0x0 0x1000>,
+			      <0x0 0x16023000 0x0 0x1000>,
+			      <0x0 0x16024000 0x0 0x1000>,
+			      <0x0 0x16025000 0x0 0x1000>,
+			      <0x0 0x16029800 0x0 0x400>,
+			      <0x0 0x1602e000 0x0 0x1000>;
+			reg-names = "vld", "vld-top", "mc", "avc-vld", "mv",
+				    "pp", "misc", "ufo", "larb4";
+			interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&vdecsys CLK_VDEC_LARB1_CKEN>,
+				 <&vdecsys CLK_VDEC_CKEN>;
+			clock-names = "larb", "vdec";
+			assigned-clocks = <&topckgen CLK_TOP_VDEC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_MAINPLL_D5_D2>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_VDEC>;
+			status = "disabled";
+		};
+
+		vdecsys: clock-controller@1602f000 {
+			compatible = "mediatek,mt6853-vdecsys";
+			reg = <0x0 0x1602f000 0x0 0x1000>;
+			#clock-cells = <1>;
 		};
 
 		vencsys: clock-controller@17000000 {

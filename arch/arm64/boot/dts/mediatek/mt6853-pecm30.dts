@@ -1559,6 +1559,10 @@
 	status = "okay";
 };
 
+&vdec {
+	memory-region = <&cam0_cma>;
+};
+
 &venc {
 	memory-region = <&cam0_cma>;
 	vcore-supply = <&mt6359_vcore_buck_reg>;

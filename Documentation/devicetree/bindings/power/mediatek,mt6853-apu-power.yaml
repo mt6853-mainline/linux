@@ -1,0 +1,90 @@
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/mediatek,mt6853-apu-power.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6853 APUSYS power controller
+
+maintainers:
+  - Osilvfe <osilvfe@gmail.com>
+
+description: |
+  APUSYS has a shared power switch for the interconnect and the APU
+  IOMMU. Its sleep request goes through the remote power controller
+  (RPC), not the normal SPM power-domain registers. The local bus and
+  IOMMU gates must remain open through the sleep handshake. The two
+  Xtensa cores have separate RPC switches below the connection domain.
+  Each core depends on both DSP clock trees. Its local clock gates and
+  processor reset are separate from the power switch.
+
+properties:
+  $nodename:
+    pattern: '^power-controller@[a-f0-9]+$'
+
+  compatible:
+    const: mediatek,mt6853-apu-power
+
+  reg:
+    items:
+      - description: Remote power controller
+      - description: APU VCORE gate status, set and clear
+      - description: APU connection gate status, set and clear
+
+  reg-names:
+    items:
+      - const: rpc
+      - const: vcore
+      - const: conn
+
+  mediatek,spm:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: System power manager with isolation, wake and status registers
+
+  clocks:
+    items:
+      - description: VCORE interface clock
+      - description: APU connection clock
+      - description: First DSP system source
+      - description: Second DSP system source
+      - description: Common neural processor PLL clock
+      - description: First DSP final clock selector
+      - description: Second DSP final clock selector
+
+  clock-names:
+    items:
+      - const: ipu-if
+      - const: dsp
+      - const: dsp1
+      - const: dsp2
+      - const: npupll
+      - const: dsp1-npupll
+      - const: dsp2-npupll
+
+  vvpu-supply:
+    description: Dedicated APU logic supply
+
+  vsram-supply:
+    description: SRAM supply shared with VCORE
+
+  vcore-supply:
+    description: Shared SoC core supply
+
+  '#power-domain-cells':
+    const: 1
+    description: |
+      Use MT6853_APU_DOMAIN_* from dt-bindings/power/mediatek,mt6853-power.h.
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - mediatek,spm
+  - clocks
+  - clock-names
+  - vvpu-supply
+  - vsram-supply
+  - vcore-supply
+  - '#power-domain-cells'
+
+additionalProperties: false
+...

@@ -99,6 +99,7 @@ struct dip_mode {
 	u16 height;
 	u8 phase;
 	const s32 (*ccm)[3];
+	u16 crop_top;
 };
 
 static const s32 dip_ccm_identity[3][3] = {
@@ -122,6 +123,7 @@ static const s32 dip_ccm_imx355[3][3] = {
 static const struct dip_mode dip_modes[] = {
 	{ DIP_FG_BGGR, 1600, 1200, 0, dip_ccm_ov16a10 },
 	{ DIP_FG_BGGR, 1280, 960, 0, dip_ccm_identity },
+	{ DIP_FG_BGGR, 1920, 1440, 0, dip_ccm_ov16a10, 180 },
 	{ DIP_FG_RGGB, 2128, 1200, 3, dip_ccm_imx355 },
 	{ DIP_FG_RGGB, 1600, 1200, 3, dip_ccm_imx355 },
 	{ DIP_FG_MONO, 1280, 960, 0, dip_ccm_identity },
@@ -282,6 +284,11 @@ static bool dip_unpacked(const struct dip_mode *mode)
 	return mode->fourcc == V4L2_PIX_FMT_SBGGR10 ||
 	       mode->fourcc == V4L2_PIX_FMT_SRGGB10 ||
 	       mode->fourcc == V4L2_PIX_FMT_Y10;
+}
+
+static unsigned int dip_output_height(const struct dip_mode *mode)
+{
+	return mode->height - 2 * mode->crop_top;
 }
 
 static unsigned int dip_stride(const struct dip_mode *mode, unsigned int width)
@@ -658,7 +665,7 @@ static int dip_tile(struct dip_ctx *ctx, dma_addr_t src, dma_addr_t dst,
 	struct dip_device *dip = ctx->dip;
 	void __iomem *regs = dip->regs;
 	u32 mask = ctx->nv12 ? DIP_IMG3_SEMIPLANAR : DIP_IMG3_PLANAR;
-	u32 pitch = mode->width, height = mode->height, plane = pitch * height;
+	u32 pitch = mode->width, height = dip_output_height(mode), plane = pitch * height;
 	u32 origin = round_down(column - min_t(u32, column, DIP_HALO), DIP_FG_ALIGN_PIXELS);
 	u32 left = column - origin;
 	u32 right = min_t(u32, pitch - column - width, DIP_HALO);
@@ -722,6 +729,7 @@ static int dip_process(struct dip_ctx *ctx, dma_addr_t src, dma_addr_t dst,
 		mtk_isp5_lsc_fill(dip->lsc, mode->width / DIP_LSC_PIXELS,
 				  mode->width / 2, mode->height / 2, frame->lsc_x, frame->lsc_y);
 	}
+	src += mode->crop_top * dip_stride(mode, mode->width);
 	dip_configure(ctx, frame, lsc);
 	for (column = 0; column < mode->width; column += width) {
 		width = min_t(u32, mode->width - column, DIP_TILE_WIDTH);
@@ -795,7 +803,8 @@ static int dip_enum_sizes(struct file *file, void *priv, struct v4l2_frmsizeenum
 
 	size->type = V4L2_FRMSIZE_TYPE_DISCRETE;
 	size->discrete.width = mode->width;
-	size->discrete.height = mode->height;
+	size->discrete.height = size->pixel_format == mode->fourcc ?
+				mode->height : dip_output_height(mode);
 	return 0;
 }
 
@@ -822,7 +831,7 @@ static void dip_format(const struct dip_mode *mode, bool src, bool nv12,
 {
 	*pix = (struct v4l2_pix_format) {
 		.width = mode->width,
-		.height = mode->height,
+		.height = src ? mode->height : dip_output_height(mode),
 		.pixelformat = src ? mode->fourcc :
 				(nv12 ? V4L2_PIX_FMT_NV12 : V4L2_PIX_FMT_YVU420),
 		.field = V4L2_FIELD_NONE,
@@ -832,7 +841,7 @@ static void dip_format(const struct dip_mode *mode, bool src, bool nv12,
 		.ycbcr_enc = V4L2_YCBCR_ENC_601,
 		.quantization = V4L2_QUANTIZATION_FULL_RANGE,
 	};
-	pix->sizeimage = pix->bytesperline * mode->height;
+	pix->sizeimage = pix->bytesperline * pix->height;
 	if (!src)
 		pix->sizeimage += pix->sizeimage / 2;
 }
@@ -880,6 +889,9 @@ static int dip_get_selection(struct file *file, void *priv, struct v4l2_selectio
 	switch (sel->target) {
 	case V4L2_SEL_TGT_CROP:
 	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r = (struct v4l2_rect) { 0, mode->crop_top, mode->width,
+					     dip_output_height(mode) };
+		return 0;
 	case V4L2_SEL_TGT_CROP_BOUNDS:
 		sel->r = (struct v4l2_rect) { 0, 0, mode->width, mode->height };
 		return 0;

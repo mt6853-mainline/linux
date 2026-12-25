@@ -28,6 +28,8 @@
 #define V4L2_CID_MTK_DIP_YNR_STRENGTH	(V4L2_CID_USER_BASE + 0x1240)
 #define DIP_FG_RGGB v4l2_fourcc('p', 'R', 'M', 'T')
 #define DIP_FG_BGGR v4l2_fourcc('p', 'B', 'M', 'T')
+#define DIP_FG_GRBG v4l2_fourcc('p', 'G', 'M', 'T')
+#define DIP_FG_GBRG v4l2_fourcc('p', 'g', 'M', 'T')
 #define DIP_FG_MONO v4l2_fourcc('m', 'B', 'M', 'T')
 
 #define DIP_IMGI		0x0200
@@ -66,7 +68,7 @@
 #define DIP_LSC_PIXELS		64
 #define DIP_GAIN_UNITY		4096
 #define DIP_GAIN_MAX		8448
-#define DIP_LSC_MAX_COLS	(4608 / DIP_LSC_PIXELS)
+#define DIP_LSC_MAX_COLS	DIV_ROUND_UP(4640, DIP_LSC_PIXELS)
 #define DIP_WB			0x2380
 #define DIP_CCM			0x3040
 #define DIP_CCM_COEFF		GENMASK(12, 0)
@@ -131,6 +133,14 @@ static const struct dip_mode dip_modes[] = {
 	{ V4L2_PIX_FMT_SRGGB10, 3264, 2448, 3, dip_ccm_imx355 },
 	{ V4L2_PIX_FMT_SBGGR10, 1600, 1200, 0, dip_ccm_identity },
 	{ V4L2_PIX_FMT_Y10, 1600, 1200, 0, dip_ccm_identity },
+	{ DIP_FG_GRBG, 1600, 1200, 2, dip_ccm_identity },
+	{ DIP_FG_GBRG, 1600, 1200, 1, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGRBG10, 4000, 3000, 2, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGRBG10, 2000, 1500, 2, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGRBG10, 3264, 2448, 2, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGRBG10, 1632, 1224, 2, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGBRG10, 2320, 1744, 1, dip_ccm_identity },
+	{ V4L2_PIX_FMT_SGBRG10, 4640, 3488, 1, dip_ccm_identity },
 };
 
 struct dip_device {
@@ -281,6 +291,8 @@ static bool dip_unpacked(const struct dip_mode *mode)
 {
 	return mode->fourcc == V4L2_PIX_FMT_SBGGR10 ||
 	       mode->fourcc == V4L2_PIX_FMT_SRGGB10 ||
+	       mode->fourcc == V4L2_PIX_FMT_SGRBG10 ||
+	       mode->fourcc == V4L2_PIX_FMT_SGBRG10 ||
 	       mode->fourcc == V4L2_PIX_FMT_Y10;
 }
 
@@ -753,11 +765,15 @@ static int dip_querycap(struct file *file, void *priv, struct v4l2_capability *c
 static int dip_enum_fmt(struct file *file, void *priv, struct v4l2_fmtdesc *fmt)
 {
 	static const u32 formats[] = {
-		DIP_FG_BGGR, DIP_FG_RGGB, DIP_FG_MONO,
-		V4L2_PIX_FMT_SBGGR10, V4L2_PIX_FMT_SRGGB10, V4L2_PIX_FMT_Y10,
+		DIP_FG_BGGR, DIP_FG_RGGB, DIP_FG_GRBG, DIP_FG_GBRG, DIP_FG_MONO,
+		V4L2_PIX_FMT_SBGGR10, V4L2_PIX_FMT_SRGGB10,
+		V4L2_PIX_FMT_SGRBG10, V4L2_PIX_FMT_SGBRG10,
+		V4L2_PIX_FMT_Y10,
 	};
 	static const char * const names[] = {
-		"MTK FG Bayer10 BGGR", "MTK FG Bayer10 RGGB", "MTK FG Mono10",
+		"MTK FG Bayer10 BGGR", "MTK FG Bayer10 RGGB",
+		"MTK FG Bayer10 GRBG", "MTK FG Bayer10 GBRG",
+		"MTK FG Mono10",
 	};
 
 	if (V4L2_TYPE_IS_OUTPUT(fmt->type)) {

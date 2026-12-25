@@ -1501,11 +1501,34 @@
 			#clock-cells = <1>;
 		};
 
+		larb7: syscon@17010000 {
+			compatible = "mediatek,mt6853-larb7", "syscon";
+			reg = <0x0 0x17010000 0x0 0x1000>;
+		};
+
+		venc: video-codec@17020000 {
+			compatible = "mediatek,mt6853-vcodec-enc";
+			reg = <0x0 0x17020000 0x0 0x2000>;
+			interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&vencsys CLK_VENC_SET0_LARB>,
+				 <&vencsys CLK_VENC_SET5_GALS>,
+				 <&vencsys CLK_VENC_SET1_VENC>,
+				 <&topckgen CLK_TOP_VENC_SEL>,
+				 <&topckgen CLK_TOP_UNIVPLL_D5_D2>,
+				 <&topckgen CLK_TOP_MAINPLL_D6>;
+			clock-names = "larb", "gals", "venc", "selector", "idle", "video";
+			assigned-clocks = <&topckgen CLK_TOP_VENC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5_D2>;
+			mediatek,larb7 = <&larb7>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_VENC>;
+			status = "disabled";
+		};
+
 		jpegenc: jpegenc@17030000 {
 			compatible = "mediatek,mt6853-jpgenc";
-			reg = <0x0 0x17030000 0x0 0x10000>,
-			      <0x0 0x17010000 0x0 0x1000>;
-			reg-names = "jpgenc", "larb7";
+			reg = <0x0 0x17030000 0x0 0x10000>;
+			reg-names = "jpgenc";
+			mediatek,larb7 = <&larb7>;
 			interrupts = <GIC_SPI 311 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&vencsys CLK_VENC_SET0_LARB>,
 				 <&vencsys CLK_VENC_SET5_GALS>,

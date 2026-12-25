@@ -1559,6 +1559,12 @@
 	status = "okay";
 };
 
+&venc {
+	memory-region = <&cam0_cma>;
+	vcore-supply = <&mt6359_vcore_buck_reg>;
+	status = "okay";
+};
+
 &jpegenc {
 	memory-region = <&cam0_cma>;
 	status = "okay";

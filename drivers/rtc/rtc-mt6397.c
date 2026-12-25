@@ -11,8 +11,10 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/reboot.h>
 #include <linux/regmap.h>
 #include <linux/rtc.h>
+#include <linux/string.h>
 #include <linux/mfd/mt6397/rtc.h>
 
 static int mtk_rtc_write_trigger(struct mt6397_rtc *rtc)
@@ -240,6 +242,48 @@ static const struct rtc_class_ops mtk_rtc_ops = {
 	.set_alarm  = mtk_rtc_set_alarm,
 };
 
+static int mtk_rtc_reboot_notifier(struct notifier_block *nb,
+				   unsigned long action, void *data)
+{
+	struct mt6397_rtc *rtc = container_of(nb, struct mt6397_rtc, reboot_nb);
+	const char *cmd = data;
+	u32 mask, val;
+	const char *mode;
+	int ret;
+
+	if (action != SYS_RESTART || !cmd)
+		return NOTIFY_DONE;
+
+	if (!strcmp(cmd, "bootloader") || !strcmp(cmd, "fastboot")) {
+		mask = RTC_PDN1_FAST_BOOT;
+		val = RTC_PDN1_FAST_BOOT;
+		mode = "fastboot";
+	} else if (!strcmp(cmd, "recovery")) {
+		mask = RTC_PDN1_RECOVERY_MASK;
+		val = RTC_PDN1_FAC_RESET;
+		mode = "recovery";
+	} else {
+		return NOTIFY_DONE;
+	}
+
+	mutex_lock(&rtc->lock);
+	ret = regmap_update_bits(rtc->regmap, rtc->addr_base + RTC_PDN1,
+				 mask, val);
+	if (!ret)
+		ret = mtk_rtc_write_trigger(rtc);
+	mutex_unlock(&rtc->lock);
+
+	if (ret)
+		dev_warn(rtc->rtc_dev->dev.parent,
+			 "failed to mark RTC_PDN1 for %s reboot: %d\n",
+			 mode, ret);
+	else
+		dev_info(rtc->rtc_dev->dev.parent,
+			 "marked RTC_PDN1 for %s reboot\n", mode);
+
+	return NOTIFY_DONE;
+}
+
 static int mtk_rtc_probe(struct platform_device *pdev)
 {
 	struct resource *res;
@@ -296,7 +340,21 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 		rtc->rtc_dev->set_start_time = true;
 	}
 
-	return devm_rtc_register_device(rtc->rtc_dev);
+	ret = devm_rtc_register_device(rtc->rtc_dev);
+	if (ret)
+		return ret;
+
+	if (rtc->data->has_reboot_mode) {
+		rtc->reboot_nb.notifier_call = mtk_rtc_reboot_notifier;
+		ret = devm_register_reboot_notifier(&pdev->dev,
+						    &rtc->reboot_nb);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "Failed to register reboot notifier: %d\n",
+				 ret);
+	}
+
+	return 0;
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -332,6 +390,7 @@ static const struct mtk_rtc_data mt6359_rtc_data = {
 	.wrtgr = RTC_WRTGR_MT6358,
 	/* Firmware stores years since 1968 to preserve the HW leap-year cycle. */
 	.year_offset = 68,
+	.has_reboot_mode = true,
 };
 
 static const struct mtk_rtc_data mt6397_rtc_data = {

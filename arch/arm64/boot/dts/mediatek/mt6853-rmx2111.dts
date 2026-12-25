@@ -1100,13 +1100,14 @@
 		vddio-supply = <&mt6359_vio18_ldo_reg>;
 		interrupt-parent = <&pio>;
 		interrupts = <3 IRQ_TYPE_EDGE_RISING>;
-		/* Android odm/gsensor_2 uses direction=<7>.  Map the chip to
-		 * iio-sensor-proxy's gravity-vector convention:
-		 * x' = +y, y' = +x, z' = -z.
+		/* Android odm/gsensor_1 (oplus6853_20611) uses direction=<3>:
+		 * x_A = -y, y_A = +x, z_A = +z. Map to iio-sensor-proxy's
+		 * gravity-vector convention (upright portrait -> y' = -1g):
+		 * x' = +y, y' = -x, z' = +z.
 		 */
 		mount-matrix = "0", "1", "0",
-			       "1", "0", "0",
-			       "0", "0", "-1";
+			       "-1", "0", "0",
+			       "0", "0", "1";
 	};
 };
 
@@ -1493,14 +1494,12 @@
 	magnetometer@30 {
 		compatible = "memsic,mmc5603";
 		reg = <0x30>;
-		/* Android odm/msensor_2 uses direction=<3>:
-		 * x' = -y, y' = +x, z' = +z.
+		/* Android odm/msensor_1 (oplus6853_20611) uses direction=<2>:
+		 * x' = -x, y' = -y, z' = +z.
 		 */
-		mount-matrix = "0", "-1", "0",
-			       "1", "0", "0",
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
 			       "0", "0", "1";
-		/* Hard-iron centre from a full 360-degree yaw sweep. */
-		memsic,hard-iron-offset = <(-21080) 118 0>;
 	};
 
 	light-sensor@46 {

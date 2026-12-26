@@ -99,6 +99,13 @@ static const char * const venc_parents[] = {
 	"univpll_d4", "univpll_d5", "univpll_d5_d2", "mainpll_d5",
 };
 
+static const char * const vdec_parents[] = {
+	"tck_26m_mx9_ck", "univpll_192m_d2", "univpll_d5_d4", "mainpll_d5",
+	"mainpll_d5_d2", "mmpll_d6_d2", "univpll_d5_d2", "mainpll_d4_d2",
+	"univpll_d4_d2", "univpll_d7", "mmpll_d7", "mmpll_d6",
+	"univpll_d5", "mainpll_d4", "univpll_d4", "univpll_d6",
+};
+
 static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D2, "univpll_d2", "univpll", 1, 2, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D7_D2, "mainpll_d7_d2", "mainpll", 1, 14, 0),
@@ -163,6 +170,8 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR(CLK_TOP_UNIVPLL_D5_D2, "univpll_d5_d2", "univpll", 1, 10),
 	FACTOR(CLK_TOP_MMPLL_D9, "mmpll_d9", "mmpll", 1, 9),
 	FACTOR(CLK_TOP_VENC, "venc_ck", "venc_sel", 1, 1),
+	FACTOR(CLK_TOP_UNIVPLL_D5_D4, "univpll_d5_d4", "univpll", 1, 20),
+	FACTOR(CLK_TOP_VDEC, "vdec_ck", "vdec_sel", 1, 1),
 };
 
 static const struct mtk_mux mt6853_top_muxes[] = {
@@ -194,6 +203,8 @@ static const struct mtk_mux mt6853_top_muxes[] = {
 			     0x100, 0x104, 0x108, 0, 2, 7, 0x008, 29),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_VENC_SEL, "venc_sel", venc_parents,
 			     0x0f0, 0x0f4, 0x0f8, 0, 4, 7, 0x008, 25),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_VDEC_SEL, "vdec_sel", vdec_parents,
+			     0x0f0, 0x0f4, 0x0f8, 8, 4, 15, 0x008, 26),
 	MUX_CLR_SET_UPD(CLK_TOP_CAM_SEL, "cam_sel", cam_parents,
 			0x30, 0x34, 0x38, 16, 4, 0x4, 10),
 	MUX_CLR_SET_UPD(CLK_TOP_IMG1_SEL, "img1_sel", img1_parents,

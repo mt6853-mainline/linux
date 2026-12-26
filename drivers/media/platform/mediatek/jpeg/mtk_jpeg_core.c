@@ -1315,9 +1315,15 @@ static int mtk_jpeg_single_core_init(struct platform_device *pdev,
 	}
 
 	if (of_device_is_compatible(pdev->dev.of_node, "mediatek,mt6853-jpgenc")) {
-		jpeg->larb = devm_platform_ioremap_resource_byname(pdev, "larb7");
-		if (IS_ERR(jpeg->larb))
-			return PTR_ERR(jpeg->larb);
+		struct resource *larb_res;
+
+		larb_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "larb7");
+		if (!larb_res)
+			return -ENODEV;
+		jpeg->larb = devm_ioremap(&pdev->dev, larb_res->start,
+					  resource_size(larb_res));
+		if (!jpeg->larb)
+			return -ENOMEM;
 		ret = dma_set_mask_and_coherent(jpeg->dev, DMA_BIT_MASK(32));
 		if (ret)
 			return ret;

@@ -24,6 +24,33 @@ static const struct mtk_gate_regs mt6853_imgsys_cg_regs = {
 	GATE_MTK(_id, _name, "venc_ck", &mt6853_imgsys_cg_regs, _shift, \
 		 &mtk_clk_gate_ops_setclr_inv_no_read)
 
+static const struct mtk_gate_regs mt6853_vdec0_cg_regs = {
+	.set_ofs = 0x0,
+	.clr_ofs = 0x4,
+	.sta_ofs = 0x0,
+};
+
+static const struct mtk_gate_regs mt6853_vdec1_cg_regs = {
+	.set_ofs = 0x8,
+	.clr_ofs = 0xc,
+	.sta_ofs = 0x8,
+};
+
+#define GATE_VDEC(_id, _name, _regs, _shift) \
+	GATE_MTK(_id, _name, "vdec_ck", _regs, _shift, \
+		 &mtk_clk_gate_ops_setclr_inv_no_read)
+
+static const struct mtk_gate mt6853_vdec_clks[] = {
+	GATE_VDEC(CLK_VDEC_LARB1_CKEN, "vdec_larb1_cken", &mt6853_vdec1_cg_regs, 0),
+	GATE_VDEC(CLK_VDEC_CKEN, "vdec_cken", &mt6853_vdec0_cg_regs, 0),
+	GATE_VDEC(CLK_VDEC_ACTIVE, "vdec_active", &mt6853_vdec0_cg_regs, 4),
+};
+
+static const struct mtk_clk_desc mt6853_vdec_desc = {
+	.clks = mt6853_vdec_clks,
+	.num_clks = ARRAY_SIZE(mt6853_vdec_clks),
+};
+
 static const struct mtk_gate mt6853_venc_clks[] = {
 	GATE_VENC(CLK_VENC_SET0_LARB, "venc_larb", 0),
 	GATE_VENC(CLK_VENC_SET1_VENC, "venc_core", 4),
@@ -67,6 +94,7 @@ static const struct mtk_clk_desc mt6853_imgsys2_desc = {
 static const struct of_device_id mt6853_imgsys_match[] = {
 	{ .compatible = "mediatek,mt6853-imgsys1", .data = &mt6853_imgsys1_desc },
 	{ .compatible = "mediatek,mt6853-imgsys2", .data = &mt6853_imgsys2_desc },
+	{ .compatible = "mediatek,mt6853-vdecsys", .data = &mt6853_vdec_desc },
 	{ .compatible = "mediatek,mt6853-vencsys", .data = &mt6853_venc_desc },
 	{ }
 };

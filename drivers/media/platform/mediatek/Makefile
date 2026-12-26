@@ -4,5 +4,6 @@ obj-y += isp/
 obj-y += jpeg/
 obj-y += mdp/
 obj-y += vcodec/
+obj-y += vcodec-vcu/
 obj-y += vpu/
 obj-y += mdp3/

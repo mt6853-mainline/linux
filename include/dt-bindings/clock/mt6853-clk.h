@@ -130,7 +130,15 @@
 #define CLK_TOP_MMPLL_D9		102
 #define CLK_TOP_VENC_SEL		103
 #define CLK_TOP_VENC			104
-#define CLK_TOP_NR_CLK			105
+#define CLK_TOP_UNIVPLL_D5_D4		105
+#define CLK_TOP_VDEC_SEL		106
+#define CLK_TOP_VDEC			107
+#define CLK_TOP_NR_CLK			108
+
+#define CLK_VDEC_LARB1_CKEN		0
+#define CLK_VDEC_CKEN			1
+#define CLK_VDEC_ACTIVE			2
+#define CLK_VDEC_NR_CLK			3
 
 #define CLK_VENC_SET0_LARB		0
 #define CLK_VENC_SET1_VENC		1
@@ -209,7 +217,9 @@
 #define CLK_INFRA_CCIF5_MD		20
 #define CLK_INFRA_DPMAIF_MAIN		21
 #define CLK_INFRA_CLDMA_BCLK		22
-#define CLK_INFRA_NR_CLK		23
+#define CLK_INFRA_GCE			23
+#define CLK_INFRA_GCE_26M		24
+#define CLK_INFRA_NR_CLK		25
 
 /* MFGCFG */
 #define CLK_MFG_BG3D			0

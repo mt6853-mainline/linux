@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_MEDIATEK_MT6853_VCU
+	bool "MediaTek MT6853 VCU-based video codec (VDEC/VENC)"
+	depends on ARCH_MEDIATEK || COMPILE_TEST
+	depends on VIDEO_DEV && HAS_DMA && MTK_IOMMU && MTK_CMDQ
+	select VIDEOBUF2_DMA_CONTIG
+	select V4L2_MEM2MEM_DEV
+	help
+	  Enables the MT6853 VCU (/dev/vcu) bridge and stateful V4L2 M2M
+	  hardware video decoder (mtk-vcodec-dec) and encoder (mtk-vcodec-enc)
+	  drivers compatible with the isolated 32-bit MT6853 vpud daemon.
+	  Exposes standard V4L2 pixel formats (HEVC, NV12 auto-detile, MM21)
+	  for native FFmpeg/mpv use without userspace ION preload shims.

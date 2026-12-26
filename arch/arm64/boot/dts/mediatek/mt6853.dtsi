@@ -547,6 +547,15 @@
 					clock-names = "venc", "venc-0";
 					#power-domain-cells = <0>;
 				};
+
+				power-domain@MT6853_POWER_DOMAIN_VDEC {
+					reg = <MT6853_POWER_DOMAIN_VDEC>;
+					clocks = <&topckgen CLK_TOP_VDEC_SEL>,
+						 <&vdecsys CLK_VDEC_CKEN>,
+						 <&vdecsys CLK_VDEC_LARB1_CKEN>;
+					clock-names = "vdec", "vdec-0", "vdec-1";
+					#power-domain-cells = <0>;
+				};
 			};
 		};
 
@@ -1136,7 +1145,7 @@
 			reg = <0x0 0x10228000 0x0 0x4000>;
 			interrupts = <GIC_SPI 203 IRQ_TYPE_LEVEL_HIGH>;
 			#mbox-cells = <2>;
-			clocks = <&clk26m>;
+			clocks = <&infracfg CLK_INFRA_GCE>;
 			clock-names = "gce";
 		};
 
@@ -1420,7 +1429,7 @@
 		iommu0: m4u@14016000 {
 			compatible = "mediatek,mt6853-iommu-mm";
 			reg = <0x0 0x14016000 0x0 0x1000>;
-			mediatek,larbs = <&larb0>, <&larb1>;
+			mediatek,larbs = <&larb0>, <&larb1>, <&larb4>, <&larb7>;
 			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH>;
 			clocks = <&mmsys CLK_MM_SMI_IOMMU>;
 			clock-names = "bclk";
@@ -1543,10 +1552,130 @@
 			};
 		};
 
+		vdecsys: clock-controller@1602f000 {
+			compatible = "mediatek,mt6853-vdecsys";
+			reg = <0x0 0x1602f000 0x0 0x1000>;
+			#clock-cells = <1>;
+		};
+
+		larb4: larb@1602e000 {
+			compatible = "mediatek,mt6853-smi-larb";
+			reg = <0x0 0x1602e000 0x0 0x1000>;
+			mediatek,larb-id = <4>;
+			mediatek,smi = <&smi_common>;
+			clocks = <&vdecsys CLK_VDEC_CKEN>,
+				 <&vdecsys CLK_VDEC_LARB1_CKEN>;
+			clock-names = "apb", "smi";
+			power-domains = <&spm MT6853_POWER_DOMAIN_VDEC>;
+		};
+
+		vcu: vcu@16000000 {
+			compatible = "mediatek,mt6853-vcu", "mediatek-vcu";
+			reg = <0x0 0x16000000 0x0 0x40000>,
+			      <0x0 0x17020000 0x0 0x10000>;
+			mediatek,vcuid = <0>;
+			mediatek,vcuname = "vcu";
+			iommus = <&iommu0 M4U_PORT_L4_VDEC_MC_EXT>;
+			mediatek,dec_gce_th_num = <1>;
+			mediatek,enc_gce_th_num = <1>;
+			mboxes = <&gce 7 1>, <&gce 12 1>;
+			gce-gpr = <0xa 0xb>;
+			gce-event-names = "venc_eof",
+					  "venc_cmdq_pause_done",
+					  "venc_mb_done",
+					  "venc_sps_done",
+					  "venc_pps_done",
+					  "venc_128B_cnt_done",
+					  "vdec_pic_start",
+					  "vdec_decode_done",
+					  "vdec_pause",
+					  "vdec_dec_error",
+					  "vdec_mc_busy_overflow_timeout",
+					  "vdec_all_dram_req_done",
+					  "vdec_ini_fetch_rdy",
+					  "vdec_process_flag",
+					  "vdec_search_start_code_done",
+					  "vdec_ref_reorder_done",
+					  "vdec_wp_tble_done",
+					  "vdec_count_sram_clr_done",
+					  "vdec_gce_cnt_op_threshold";
+			gce-events = <0x81 0x82 0x84 0x89 0x88 0x85
+				      0xa0 0xa1 0xa2 0xa3 0xa4 0xa5
+				      0xa6 0xa7 0xa8 0xa9 0xaa 0xab 0xaf>;
+			status = "disabled";
+		};
+
+		vdec: vdec@16020000 {
+			compatible = "mediatek,mt6853-vcodec-dec";
+			reg = <0x0 0x1602f000 0x0 0x1000>,
+			      <0x0 0x16029800 0x0 0x400>,
+			      <0x0 0x16020000 0x0 0x400>,
+			      <0x0 0x16021000 0x0 0x1000>,
+			      <0x0 0x16023000 0x0 0x1000>,
+			      <0x0 0x16025000 0x0 0x1000>;
+			interrupts = <GIC_SPI 426 IRQ_TYPE_LEVEL_HIGH>;
+			iommus = <&iommu0 M4U_PORT_L4_VDEC_MC_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_UFO_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_PP_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_PRED_RD_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_PRED_WR_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_PPWRAP_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_TILE_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_VLD_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_VLD2_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_AVC_MV_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_UFO_ENC_EXT>,
+				 <&iommu0 M4U_PORT_L4_VDEC_RG_CTRL_DMA_EXT>;
+			mediatek,larb = <&larb4>;
+			mediatek,vcu = <&vcu>;
+			clocks = <&vdecsys CLK_VDEC_CKEN>,
+				 <&vdecsys CLK_VDEC_ACTIVE>;
+			clock-names = "vdec_cken", "vdec_active";
+			assigned-clocks = <&topckgen CLK_TOP_VDEC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_MAINPLL_D5>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_VDEC>;
+			status = "disabled";
+		};
+
 		vencsys: clock-controller@17000000 {
 			compatible = "mediatek,mt6853-vencsys";
 			reg = <0x0 0x17000000 0x0 0x1000>;
 			#clock-cells = <1>;
+		};
+
+		larb7: larb@17010000 {
+			compatible = "mediatek,mt6853-smi-larb";
+			reg = <0x0 0x17010000 0x0 0x1000>;
+			mediatek,larb-id = <7>;
+			mediatek,smi = <&smi_common>;
+			clocks = <&vencsys CLK_VENC_SET0_LARB>,
+				 <&vencsys CLK_VENC_SET0_LARB>,
+				 <&vencsys CLK_VENC_SET5_GALS>;
+			clock-names = "apb", "smi", "gals";
+			power-domains = <&spm MT6853_POWER_DOMAIN_VENC>;
+		};
+
+		venc: venc@17020000 {
+			compatible = "mediatek,mt6853-vcodec-enc";
+			reg = <0x0 0x17020000 0x0 0x2000>;
+			interrupts = <GIC_SPI 310 IRQ_TYPE_LEVEL_HIGH>;
+			iommus = <&iommu0 M4U_PORT_L7_VENC_RCPU>,
+				 <&iommu0 M4U_PORT_L7_VENC_REC>,
+				 <&iommu0 M4U_PORT_L7_VENC_BSDMA>,
+				 <&iommu0 M4U_PORT_L7_VENC_SV_COMV>,
+				 <&iommu0 M4U_PORT_L7_VENC_RD_COMV>,
+				 <&iommu0 M4U_PORT_L7_VENC_CUR_LUMA>,
+				 <&iommu0 M4U_PORT_L7_VENC_CUR_CHROMA>,
+				 <&iommu0 M4U_PORT_L7_VENC_REF_LUMA>,
+				 <&iommu0 M4U_PORT_L7_VENC_REF_CHROMA>;
+			mediatek,larb = <&larb7>;
+			mediatek,vcu = <&vcu>;
+			clocks = <&vencsys CLK_VENC_SET1_VENC>;
+			clock-names = "venc_core";
+			assigned-clocks = <&topckgen CLK_TOP_VENC_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D5_D2>;
+			power-domains = <&spm MT6853_POWER_DOMAIN_VENC>;
+			status = "disabled";
 		};
 
 		jpegenc: jpegenc@17030000 {

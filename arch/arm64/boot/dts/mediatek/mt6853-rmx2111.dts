@@ -1414,6 +1414,18 @@
 	status = "okay";
 };
 
+&vcu {
+	status = "okay";
+};
+
+&vdec {
+	status = "okay";
+};
+
+&venc {
+	status = "okay";
+};
+
 &i2c5 {
 	clock-frequency = <100000>;
 	status = "okay";

@@ -694,6 +694,30 @@
 		};
 	};
 
+	vooc_rk826_pins: vooc-rk826-pins {
+		pins-out-low {
+			pinmux = <(MTK_PIN_NO(32) | 0)>,
+				 <(MTK_PIN_NO(40) | 0)>,
+				 <(MTK_PIN_NO(76) | 0)>,
+				 <(MTK_PIN_NO(132) | 0)>;
+			output-low;
+		};
+		pins-clock {
+			pinmux = <(MTK_PIN_NO(64) | 0)>;
+			output-high;
+		};
+		pins-data {
+			pinmux = <(MTK_PIN_NO(63) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+		pins-asic-id {
+			pinmux = <(MTK_PIN_NO(134) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
 	i2c1_pins: i2c1-pins {
 		pins {
 			pinmux = <(MTK_PIN_NO(99) | 1)>,
@@ -1629,6 +1653,21 @@
 		compatible = "ti,bq27541";
 		reg = <0x55>;
 		monitored-battery = <&battery>;
+	};
+
+	vooc-charger@a {
+		compatible = "oplus,rk826-vooc";
+		reg = <0x0a>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vooc_rk826_pins>;
+		usb-on-gpios = <&pio 40 GPIO_ACTIVE_HIGH>;
+		switch1-gpios = <&pio 32 GPIO_ACTIVE_HIGH>;
+		switch1-ctrl-gpios = <&pio 76 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pio 132 GPIO_ACTIVE_HIGH>;
+		clock-gpios = <&pio 64 GPIO_ACTIVE_HIGH>;
+		data-gpios = <&pio 63 GPIO_ACTIVE_HIGH>;
+		asic-id-gpios = <&pio 134 GPIO_ACTIVE_HIGH>;
+		status = "okay";
 	};
 };
 

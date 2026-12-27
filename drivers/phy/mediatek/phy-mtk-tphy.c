@@ -17,9 +17,14 @@
 #include <linux/of_address.h>
 #include <linux/phy/phy.h>
 #include <linux/platform_device.h>
+#include <linux/power/mt6360_vooc.h>
 #include <linux/regmap.h>
+#include <linux/spinlock.h>
 
 #include "phy-mtk-io.h"
+
+static DEFINE_SPINLOCK(mtk_tphy_bc11_lock);
+static struct mtk_phy_instance *mtk_tphy_bc11_inst;
 
 /* version V1 sub-banks offset base address */
 /* banks shared by multiple phys */
@@ -860,6 +865,14 @@ static void u2_phy_instance_init(struct mtk_tphy *tphy,
 	/* DP/DM BC1.1 path Disable */
 	mtk_phy_clear_bits(com + U3P_USBPHYACR6, PA6_RG_U2_BC11_SW_EN);
 
+	if (!index) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&mtk_tphy_bc11_lock, flags);
+		mtk_tphy_bc11_inst = instance;
+		spin_unlock_irqrestore(&mtk_tphy_bc11_lock, flags);
+	}
+
 	mtk_phy_update_field(com + U3P_USBPHYACR6, PA6_RG_U2_SQTH, 2);
 
 	/* Workaround only for mt8195, HW fix it for others (V3) */
@@ -867,6 +880,37 @@ static void u2_phy_instance_init(struct mtk_tphy *tphy,
 
 	dev_dbg(tphy->dev, "%s(%d)\n", __func__, index);
 }
+
+static void mtk_tphy_clear_bc11_inst(void *data)
+{
+	struct mtk_tphy *tphy = data;
+	unsigned long flags;
+
+	spin_lock_irqsave(&mtk_tphy_bc11_lock, flags);
+	if (mtk_tphy_bc11_inst && tphy->nphys > 0 &&
+	    mtk_tphy_bc11_inst == tphy->phys[0])
+		mtk_tphy_bc11_inst = NULL;
+	spin_unlock_irqrestore(&mtk_tphy_bc11_lock, flags);
+}
+
+void mtk_tphy_bc11_switch(bool enable)
+{
+	struct mtk_phy_instance *inst;
+	unsigned long flags;
+
+	spin_lock_irqsave(&mtk_tphy_bc11_lock, flags);
+	inst = mtk_tphy_bc11_inst;
+	if (inst && inst->u2_banks.com) {
+		void __iomem *com = inst->u2_banks.com;
+
+		if (enable)
+			mtk_phy_set_bits(com + U3P_USBPHYACR6, PA6_RG_U2_BC11_SW_EN);
+		else
+			mtk_phy_clear_bits(com + U3P_USBPHYACR6, PA6_RG_U2_BC11_SW_EN);
+	}
+	spin_unlock_irqrestore(&mtk_tphy_bc11_lock, flags);
+}
+EXPORT_SYMBOL_GPL(mtk_tphy_bc11_switch);
 
 static void u2_phy_set_vbus_signals(struct mtk_tphy *tphy,
 				    struct mtk_phy_instance *instance, bool on)
@@ -1686,6 +1730,10 @@ static int mtk_tphy_probe(struct platform_device *pdev)
 		if (retval)
 			return retval;
 	}
+
+	port = devm_add_action_or_reset(dev, mtk_tphy_clear_bc11_inst, tphy);
+	if (port)
+		return port;
 
 	provider = devm_of_phy_provider_register(dev, mtk_phy_xlate);
 

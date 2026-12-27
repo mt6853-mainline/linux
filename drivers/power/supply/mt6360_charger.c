@@ -17,6 +17,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
+#include <linux/power/mt6360_vooc.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -35,7 +36,9 @@
 #define MT6360_PMU_CHG_CTRL10	0x31A
 #define MT6360_PMU_CHG_CTRL13	0x31D
 #define MT6360_PMU_DEVICE_TYPE	0x322
+#define MT6360_PMU_HVDCP_DEVICE_TYPE	0x323
 #define MT6360_PMU_USB_STATUS1	0x327
+#define MT6360_PMU_DPDM_CTRL	0x328
 #define MT6360_PMU_CHG_STAT	0x34A
 #define MT6360_PMU_CHG_CTRL19	0x361
 #define MT6360_PMU_FOD_STAT	0x3E7
@@ -164,6 +167,7 @@ struct mt6360_chg_info {
 	u32 iprec;
 	bool pwr_rdy;
 	bool bc12_en;
+	bool vooc_suspended;
 	int psy_usb_type;
 	int pd_usb_type;
 	int ui_soc;
@@ -173,6 +177,7 @@ struct mt6360_chg_info {
 	struct mutex soc_lock;
 	struct work_struct chrdet_work;
 	struct work_struct pd_work;
+	struct delayed_work bc12_timeout_work;
 	struct notifier_block psy_nb;
 	spinlock_t tcpm_lock;
 	char tcpm_psy_name[64];
@@ -234,6 +239,10 @@ static int mt6360_charger_get_status(struct mt6360_chg_info *mci,
 		return ret;
 	if (!pwr_rdy) {
 		status = POWER_SUPPLY_STATUS_DISCHARGING;
+		goto out;
+	}
+	if (mci->vooc_suspended) {
+		status = POWER_SUPPLY_STATUS_CHARGING;
 		goto out;
 	}
 
@@ -576,15 +585,25 @@ static void mt6360_charger_apply_policy(struct mt6360_chg_info *mci, bool attach
 	int ret;
 
 	if (!attached) {
-		/* No VBUS: keep the charge path in force-sleep and reset PD state. */
+		/* No VBUS: keep the charge path in force-sleep and reset PD/VOOC state. */
 		mci->aicr_pd = 0;
 		mci->pd_volt = 0;
 		mci->pd_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		mci->mivr = mci->default_mivr;
+		mci->vooc_suspended = false;
 		val.intval = 0;
 		ret = mt6360_charger_set_online(mci, &val);
 		if (ret)
 			dev_warn(mci->dev, "Failed to stop charging: %d\n", ret);
+		return;
+	}
+
+	if (mci->vooc_suspended) {
+		/* Keep MT6360 buck charger suspended while VOOC direct charge is active. */
+		val.intval = 0;
+		ret = mt6360_charger_set_online(mci, &val);
+		if (ret)
+			dev_warn(mci->dev, "Failed to keep charger suspended for VOOC: %d\n", ret);
 		return;
 	}
 
@@ -1224,6 +1243,29 @@ static const struct regulator_desc mt6360_otg_rdesc = {
 	.enable_mask = MT6360_OPA_MODE_MASK,
 };
 
+static void mt6360_bc12_timeout_work(struct work_struct *work)
+{
+	struct mt6360_chg_info *mci = container_of(work, struct mt6360_chg_info,
+						   bc12_timeout_work.work);
+
+	mutex_lock(&mci->chgdet_lock);
+	if (mci->bc12_en) {
+		dev_warn(mci->dev, "BC1.2 detection timeout, releasing USB PHY\n");
+		regmap_update_bits(mci->regmap, MT6360_PMU_DEVICE_TYPE,
+				   MT6360_USBCHGEN_MASK, 0);
+		mci->bc12_en = false;
+		mtk_tphy_bc11_switch(false);
+	}
+	mutex_unlock(&mci->chgdet_lock);
+}
+
+static void mt6360_cancel_bc12_timeout(void *data)
+{
+	struct mt6360_chg_info *mci = data;
+
+	cancel_delayed_work_sync(&mci->bc12_timeout_work);
+}
+
 static irqreturn_t mt6360_pmu_attach_i_handler(int irq, void *data)
 {
 	struct mt6360_chg_info *mci = data;
@@ -1254,7 +1296,8 @@ static irqreturn_t mt6360_pmu_attach_i_handler(int irq, void *data)
 		mci->psy_usb_type = POWER_SUPPLY_USB_TYPE_SDP;
 		break;
 	case MT6360_CHG_TYPE_SDPNSTD:
-		mci->psy_usb_type = POWER_SUPPLY_USB_TYPE_SDP;
+		/* Match stock 4.14: NONSTANDARD_CHARGER maps to DCP (for VOOC/A-to-C adapters). */
+		mci->psy_usb_type = POWER_SUPPLY_USB_TYPE_DCP;
 		break;
 	case MT6360_CHG_TYPE_CDP:
 		mci->psy_usb_type = POWER_SUPPLY_USB_TYPE_CDP;
@@ -1271,7 +1314,27 @@ static irqreturn_t mt6360_pmu_attach_i_handler(int irq, void *data)
 		goto out;
 	}
 
-	dev_dbg(mci->dev, "Received attach interrupt, chg_type = %d\n", mci->psy_usb_type);
+	cancel_delayed_work(&mci->bc12_timeout_work);
+	mci->bc12_en = false;
+
+	if (mci->psy_usb_type == POWER_SUPPLY_USB_TYPE_DCP) {
+		/*
+		 * Match stock 4.14 (CONFIG_OPLUS_HVDCP_SUPPORT=y): keep USBCHGEN=1
+		 * so DPDM_CTRL=0x13 (DP=0V, DM=0V) stays electrically driven to
+		 * isolate D+/D- to GND before RK826 mux switch.
+		 */
+		regmap_write(mci->regmap, MT6360_PMU_HVDCP_DEVICE_TYPE, 0x00);
+		regmap_write(mci->regmap, MT6360_PMU_DPDM_CTRL, 0x13);
+		mtk_tphy_bc11_switch(true);
+	} else {
+		regmap_update_bits(mci->regmap, MT6360_PMU_DEVICE_TYPE,
+				   MT6360_USBCHGEN_MASK, 0);
+		regmap_write(mci->regmap, MT6360_PMU_DPDM_CTRL, 0x00);
+		mtk_tphy_bc11_switch(false);
+	}
+
+	dev_info(mci->dev, "BC1.2 attach: usb_status=%u -> %s\n",
+		 usb_status, mt6360_charger_usb_type_name(mci->psy_usb_type));
 	if (last_usb_type != mci->psy_usb_type) {
 		/* Re-limit the input current to what this source can deliver. */
 		mt6360_charger_apply_policy(mci, true);
@@ -1300,30 +1363,46 @@ static void mt6360_handle_chrdet_ext_evt(struct mt6360_chg_info *mci)
 	mci->pwr_rdy = pwr_rdy;
 	dev_dbg(mci->dev, "Received vbus interrupt, pwr_rdy = %d\n", pwr_rdy);
 	if (!pwr_rdy) {
+		cancel_delayed_work(&mci->bc12_timeout_work);
+		regmap_write(mci->regmap, MT6360_PMU_DPDM_CTRL, 0x00);
+		regmap_write(mci->regmap, MT6360_PMU_HVDCP_DEVICE_TYPE, 0x00);
 		mci->psy_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		mt6360_charger_apply_policy(mci, false);
 		power_supply_changed(mci->psy);
 		if (mci->psy_bat)
 			power_supply_changed(mci->psy_bat);
+		regmap_update_bits(mci->regmap, MT6360_PMU_DEVICE_TYPE,
+				   MT6360_USBCHGEN_MASK, 0);
+		mci->bc12_en = false;
+		mtk_tphy_bc11_switch(false);
+		goto out;
 	}
+
+	/* Disconnect SoC USB2 PHY D+ pull-up before starting BC1.2 detection. */
+	regmap_write(mci->regmap, MT6360_PMU_HVDCP_DEVICE_TYPE, 0x00);
+	regmap_write(mci->regmap, MT6360_PMU_DPDM_CTRL, 0x00);
+	mtk_tphy_bc11_switch(true);
+
 	ret = regmap_update_bits(mci->regmap,
 				 MT6360_PMU_DEVICE_TYPE,
 				 MT6360_USBCHGEN_MASK,
-				 pwr_rdy ? MT6360_USBCHGEN_MASK : 0);
-	if (ret < 0)
+				 MT6360_USBCHGEN_MASK);
+	if (ret < 0) {
+		mtk_tphy_bc11_switch(false);
 		goto out;
-	mci->bc12_en = pwr_rdy;
+	}
+	mci->bc12_en = true;
+	mod_delayed_work(system_dfl_wq, &mci->bc12_timeout_work,
+			 msecs_to_jiffies(1000));
 	/*
 	 * VBUS is present but BC1.2 has not run yet, so assume the most
 	 * restrictive source: charging starts at the SDP limit instead of
 	 * whatever the bootloader left behind.
 	 */
-	if (pwr_rdy) {
-		mt6360_charger_apply_policy(mci, true);
-		power_supply_changed(mci->psy);
-		if (mci->psy_bat)
-			power_supply_changed(mci->psy_bat);
-	}
+	mt6360_charger_apply_policy(mci, true);
+	power_supply_changed(mci->psy);
+	if (mci->psy_bat)
+		power_supply_changed(mci->psy_bat);
 out:
 	mutex_unlock(&mci->chgdet_lock);
 }
@@ -1485,6 +1564,74 @@ static int mt6360_chg_init_setting(struct mt6360_chg_info *mci)
 	return 0;
 }
 
+static DEFINE_MUTEX(g_mt6360_chg_lock);
+static struct mt6360_chg_info *g_mt6360_chg;
+
+static void mt6360_clear_global(void *data)
+{
+	struct mt6360_chg_info *mci = data;
+
+	mutex_lock(&g_mt6360_chg_lock);
+	if (g_mt6360_chg == mci)
+		g_mt6360_chg = NULL;
+	mutex_unlock(&g_mt6360_chg_lock);
+}
+
+int mt6360_charger_set_vooc_suspend(bool suspend)
+{
+	struct mt6360_chg_info *mci;
+	union power_supply_propval val = { .intval = 0 };
+	int ret = 0;
+
+	mutex_lock(&g_mt6360_chg_lock);
+	mci = g_mt6360_chg;
+	if (!mci) {
+		mutex_unlock(&g_mt6360_chg_lock);
+		return -ENODEV;
+	}
+
+	mutex_lock(&mci->chgdet_lock);
+	mci->vooc_suspended = suspend;
+	if (suspend) {
+		ret = mt6360_charger_set_online(mci, &val);
+		dev_info(mci->dev, "MT6360 suspended for VOOC direct charge (ret=%d)\n", ret);
+	} else if (mci->pwr_rdy) {
+		mt6360_charger_apply_policy(mci, true);
+		dev_info(mci->dev, "MT6360 resumed after VOOC exit\n");
+	}
+	mutex_unlock(&mci->chgdet_lock);
+
+	if (mci->psy)
+		power_supply_changed(mci->psy);
+	mutex_unlock(&g_mt6360_chg_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6360_charger_set_vooc_suspend);
+
+int mt6360_charger_set_vooc_aicr(u32 aicr_ua)
+{
+	struct mt6360_chg_info *mci;
+	union power_supply_propval val = { .intval = aicr_ua };
+	int ret = 0;
+
+	mutex_lock(&g_mt6360_chg_lock);
+	mci = g_mt6360_chg;
+	if (!mci) {
+		mutex_unlock(&g_mt6360_chg_lock);
+		return -ENODEV;
+	}
+
+	mutex_lock(&mci->chgdet_lock);
+	if (mci->pwr_rdy)
+		ret = mt6360_charger_set_aicr(mci, &val);
+	mutex_unlock(&mci->chgdet_lock);
+
+	mutex_unlock(&g_mt6360_chg_lock);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(mt6360_charger_set_vooc_aicr);
+
 static int mt6360_charger_probe(struct platform_device *pdev)
 {
 	struct mt6360_chg_info *mci;
@@ -1510,6 +1657,10 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 	ret = devm_work_autocancel(&pdev->dev, &mci->pd_work, mt6360_pd_work);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to set PD work\n");
+	INIT_DELAYED_WORK(&mci->bc12_timeout_work, mt6360_bc12_timeout_work);
+	ret = devm_add_action_or_reset(&pdev->dev, mt6360_cancel_bc12_timeout, mci);
+	if (ret)
+		return ret;
 
 	ret = device_property_read_u32(&pdev->dev, "richtek,vinovp-microvolt", &mci->vinovp);
 	if (ret)
@@ -1616,6 +1767,13 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, ret, "Failed to register psy notifier\n");
 	ret = devm_add_action_or_reset(&pdev->dev, mt6360_psy_unreg_notifier,
 				       &mci->psy_nb);
+	if (ret)
+		return ret;
+
+	mutex_lock(&g_mt6360_chg_lock);
+	g_mt6360_chg = mci;
+	mutex_unlock(&g_mt6360_chg_lock);
+	ret = devm_add_action_or_reset(&pdev->dev, mt6360_clear_global, mci);
 	if (ret)
 		return ret;
 

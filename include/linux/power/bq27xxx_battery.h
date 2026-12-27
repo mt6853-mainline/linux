@@ -49,6 +49,14 @@ struct bq27xxx_access_methods {
 struct bq27xxx_reg_cache {
 	int capacity;
 	int flags;
+	int temperature;
+	int voltage_uv;
+	int current_ua;
+	int power_uw;
+	int charge_now;
+	int charge_full;
+	int cycle_count;
+	bool ext_valid;
 };
 
 struct bq27xxx_device_info {
@@ -64,6 +72,7 @@ struct bq27xxx_device_info {
 	int voltage_min_design;
 	int voltage_max_design;
 	bool removed;
+	bool bus_paused;
 	unsigned long last_update;
 	union power_supply_propval last_status;
 	struct delayed_work work;
@@ -76,6 +85,13 @@ struct bq27xxx_device_info {
 void bq27xxx_battery_update(struct bq27xxx_device_info *di);
 int bq27xxx_battery_setup(struct bq27xxx_device_info *di);
 void bq27xxx_battery_teardown(struct bq27xxx_device_info *di);
+#if IS_ENABLED(CONFIG_BATTERY_BQ27XXX)
+void bq27xxx_set_bus_paused(struct device *bus_dev, bool paused);
+int bq27xxx_refresh_on_bus(struct device *bus_dev);
+#else
+static inline void bq27xxx_set_bus_paused(struct device *bus_dev, bool paused) {}
+static inline int bq27xxx_refresh_on_bus(struct device *bus_dev) { return -ENODEV; }
+#endif
 extern const struct dev_pm_ops bq27xxx_battery_battery_pm_ops;
 
 #endif

@@ -1912,11 +1912,77 @@ static int bq27xxx_battery_current_and_status(
 	return 0;
 }
 
+static int bq27xxx_battery_read_temperature(struct bq27xxx_device_info *di,
+					    union power_supply_propval *val);
+static int bq27xxx_battery_voltage(struct bq27xxx_device_info *di,
+				   union power_supply_propval *val);
+static int bq27xxx_battery_pwr_avg(struct bq27xxx_device_info *di,
+				   union power_supply_propval *val);
+static int bq27xxx_battery_read_cyct(struct bq27xxx_device_info *di,
+				     union power_supply_propval *val);
+
+static void bq27xxx_refresh_ext_cache_unlocked(struct bq27xxx_device_info *di,
+					      struct bq27xxx_reg_cache *cache,
+					      union power_supply_propval *status)
+{
+	union power_supply_propval tmp;
+
+	if (!bq27xxx_battery_voltage(di, &tmp))
+		cache->voltage_uv = tmp.intval;
+	else
+		cache->voltage_uv = di->cache.voltage_uv;
+
+	if (!bq27xxx_battery_current_and_status(di, &tmp, status, cache))
+		cache->current_ua = tmp.intval;
+	else
+		cache->current_ua = di->cache.current_ua;
+
+	if (!bq27xxx_battery_read_temperature(di, &tmp))
+		cache->temperature = tmp.intval;
+	else
+		cache->temperature = di->cache.temperature;
+
+	if (!bq27xxx_battery_pwr_avg(di, &tmp))
+		cache->power_uw = tmp.intval;
+	else
+		cache->power_uw = di->cache.power_uw;
+
+	if (di->regs[BQ27XXX_REG_NAC] != INVALID_REG_ADDR) {
+		if (!bq27xxx_battery_read_nac(di, &tmp))
+			cache->charge_now = tmp.intval;
+		else
+			cache->charge_now = di->cache.charge_now;
+	} else {
+		if (!bq27xxx_battery_read_rc(di, &tmp))
+			cache->charge_now = tmp.intval;
+		else
+			cache->charge_now = di->cache.charge_now;
+	}
+
+	if (!bq27xxx_battery_read_fcc(di, &tmp))
+		cache->charge_full = tmp.intval;
+	else
+		cache->charge_full = di->cache.charge_full;
+
+	if (!bq27xxx_battery_read_cyct(di, &tmp) && tmp.intval >= 0)
+		cache->cycle_count = tmp.intval;
+	else
+		cache->cycle_count = di->cache.cycle_count;
+
+	cache->ext_valid = true;
+}
+
 static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 {
 	union power_supply_propval status = di->last_status;
 	struct bq27xxx_reg_cache cache = {0, };
 	bool has_singe_flag = di->opts & BQ27XXX_O_ZERO;
+
+	if (di->bus_paused) {
+		if (!di->removed && poll_interval > 0)
+			mod_delayed_work(system_percpu_wq, &di->work, poll_interval * HZ);
+		return;
+	}
 
 	cache.flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, has_singe_flag);
 	if (di->chip == BQ27000 && (cache.flags & 0xff) == 0xff)
@@ -1925,11 +1991,11 @@ static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 		cache.capacity = bq27xxx_battery_read_soc(di);
 
 		/*
-		 * On gauges with signed current reporting the current must be
-		 * checked to detect charging <-> discharging status changes.
+		 * Refresh extended snapshots alongside flags/capacity so
+		 * callers can serve cached readings while a shared I2C bus is
+		 * paused (e.g., during VOOC direct charging).
 		 */
-		if (!(di->opts & BQ27XXX_O_ZERO))
-			bq27xxx_battery_current_and_status(di, NULL, &status, &cache);
+		bq27xxx_refresh_ext_cache_unlocked(di, &cache, &status);
 	}
 
 	if ((di->cache.capacity != cache.capacity) ||
@@ -1947,6 +2013,62 @@ static void bq27xxx_battery_update_unlocked(struct bq27xxx_device_info *di)
 	if (!di->removed && poll_interval > 0)
 		mod_delayed_work(system_percpu_wq, &di->work, poll_interval * HZ);
 }
+
+void bq27xxx_set_bus_paused(struct device *bus_dev, bool paused)
+{
+	struct bq27xxx_device_info *di;
+
+	if (!bus_dev)
+		return;
+
+	mutex_lock(&bq27xxx_list_lock);
+	list_for_each_entry(di, &bq27xxx_battery_devices, list) {
+		if (!di->dev || di->dev->parent != bus_dev)
+			continue;
+
+		mutex_lock(&di->lock);
+		if (paused && !di->bus_paused && !di->cache.ext_valid)
+			bq27xxx_battery_update_unlocked(di);
+		di->bus_paused = paused;
+		if (!paused)
+			bq27xxx_battery_update_unlocked(di);
+		mutex_unlock(&di->lock);
+	}
+	mutex_unlock(&bq27xxx_list_lock);
+}
+EXPORT_SYMBOL_GPL(bq27xxx_set_bus_paused);
+
+int bq27xxx_refresh_on_bus(struct device *bus_dev)
+{
+	struct bq27xxx_device_info *di;
+	int ret = -ENODEV;
+
+	if (!bus_dev)
+		return -EINVAL;
+
+	mutex_lock(&bq27xxx_list_lock);
+	list_for_each_entry(di, &bq27xxx_battery_devices, list) {
+		bool was_paused;
+
+		if (!di->dev || di->dev->parent != bus_dev)
+			continue;
+
+		mutex_lock(&di->lock);
+		was_paused = di->bus_paused;
+		di->bus_paused = false;
+		bq27xxx_battery_update_unlocked(di);
+		di->bus_paused = was_paused;
+		ret = di->cache.flags < 0 ? di->cache.flags : 0;
+		mutex_unlock(&di->lock);
+
+		if (di->bat)
+			power_supply_changed(di->bat);
+	}
+	mutex_unlock(&bq27xxx_list_lock);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(bq27xxx_refresh_on_bus);
 
 void bq27xxx_battery_update(struct bq27xxx_device_info *di)
 {
@@ -2126,6 +2248,90 @@ static int bq27xxx_battery_get_property(struct power_supply *psy,
 	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
 
 	mutex_lock(&di->lock);
+	if (di->bus_paused) {
+		if (psp != POWER_SUPPLY_PROP_PRESENT && di->cache.flags < 0) {
+			ret = di->cache.flags;
+			mutex_unlock(&di->lock);
+			return ret;
+		}
+		switch (psp) {
+		case POWER_SUPPLY_PROP_STATUS:
+			val->intval = di->last_status.intval;
+			break;
+		case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.voltage_uv;
+			break;
+		case POWER_SUPPLY_PROP_PRESENT:
+			val->intval = di->cache.flags < 0 ? 0 : 1;
+			break;
+		case POWER_SUPPLY_PROP_CURRENT_NOW:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.current_ua;
+			break;
+		case POWER_SUPPLY_PROP_CAPACITY:
+			ret = bq27xxx_simple_value(di->cache.capacity, val);
+			break;
+		case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
+			ret = bq27xxx_battery_capacity_level(di, val);
+			break;
+		case POWER_SUPPLY_PROP_TEMP:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.temperature;
+			break;
+		case POWER_SUPPLY_PROP_TECHNOLOGY:
+			if (di->opts & BQ27XXX_O_MUL_CHEM)
+				val->intval = POWER_SUPPLY_TECHNOLOGY_UNKNOWN;
+			else
+				val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+			break;
+		case POWER_SUPPLY_PROP_CHARGE_NOW:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.charge_now;
+			break;
+		case POWER_SUPPLY_PROP_CHARGE_FULL:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.charge_full;
+			break;
+		case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
+			if (di->charge_design_full > 0)
+				val->intval = di->charge_design_full;
+			else
+				ret = -ENODATA;
+			break;
+		case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+			if (di->voltage_min_design > 0)
+				val->intval = di->voltage_min_design;
+			else
+				ret = -ENODATA;
+			break;
+		case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
+			if (di->voltage_max_design > 0)
+				val->intval = di->voltage_max_design;
+			else
+				ret = -ENODATA;
+			break;
+		case POWER_SUPPLY_PROP_CYCLE_COUNT:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.cycle_count;
+			break;
+		case POWER_SUPPLY_PROP_POWER_AVG:
+			ret = di->cache.ext_valid ? 0 : -ENODATA;
+			val->intval = di->cache.power_uw;
+			break;
+		case POWER_SUPPLY_PROP_HEALTH:
+			ret = bq27xxx_battery_read_health(di, val);
+			break;
+		case POWER_SUPPLY_PROP_MANUFACTURER:
+			val->strval = BQ27XXX_MANUFACTURER;
+			break;
+		default:
+			ret = -ENODATA;
+			break;
+		}
+		mutex_unlock(&di->lock);
+		return ret;
+	}
 	if (time_is_before_jiffies(di->last_update + 5 * HZ))
 		bq27xxx_battery_update_unlocked(di);
 	mutex_unlock(&di->lock);

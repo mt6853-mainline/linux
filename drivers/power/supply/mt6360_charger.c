@@ -13,12 +13,14 @@
 #include <linux/timekeeping.h>
 #include <linux/linear_range.h>
 #include <linux/module.h>
+#include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
+#include <linux/spinlock.h>
 
 #define MT6360_PMU_CORE_CTRL2	0x306
 #define MT6360_PMU_CHG_CTRL1	0x311
@@ -156,18 +158,24 @@ struct mt6360_chg_info {
 	u32 aicr_dcp;
 	u32 aicr_pd;
 	u32 pd_volt;
+	u32 default_mivr;
 	u32 mivr;
 	u32 ieoc;
 	u32 iprec;
 	bool pwr_rdy;
 	bool bc12_en;
 	int psy_usb_type;
+	int pd_usb_type;
 	int ui_soc;
 	ktime_t last_soc_update;
 	ktime_t last_coulomb_sample;
 	s64 coulomb_charge_uas;
 	struct mutex soc_lock;
 	struct work_struct chrdet_work;
+	struct work_struct pd_work;
+	struct notifier_block psy_nb;
+	spinlock_t tcpm_lock;
+	char tcpm_psy_name[64];
 };
 
 enum mt6360_iinlmtsel {
@@ -514,6 +522,18 @@ static int mt6360_charger_set_ieoc(struct mt6360_chg_info *mci,
  * 4.20 V setting, so guessing here would risk overcharging. Keep whatever the
  * bootloader selected.
  */
+static int mt6360_charger_effective_usb_type(struct mt6360_chg_info *mci)
+{
+	if (mci->aicr_pd > 0) {
+		if (mci->pd_usb_type == POWER_SUPPLY_USB_TYPE_PD ||
+		    mci->pd_usb_type == POWER_SUPPLY_USB_TYPE_PD_PPS)
+			return POWER_SUPPLY_USB_TYPE_PD;
+		if (mci->pd_usb_type == POWER_SUPPLY_USB_TYPE_C)
+			return POWER_SUPPLY_USB_TYPE_C;
+	}
+	return mci->psy_usb_type;
+}
+
 static const char *mt6360_charger_usb_type_name(int type)
 {
 	switch (type) {
@@ -523,6 +543,10 @@ static const char *mt6360_charger_usb_type_name(int type)
 		return "CDP";
 	case POWER_SUPPLY_USB_TYPE_DCP:
 		return "DCP";
+	case POWER_SUPPLY_USB_TYPE_C:
+		return "USB-C";
+	case POWER_SUPPLY_USB_TYPE_PD:
+		return "PD";
 	default:
 		return "unknown";
 	}
@@ -555,7 +579,8 @@ static void mt6360_charger_apply_policy(struct mt6360_chg_info *mci, bool attach
 		/* No VBUS: keep the charge path in force-sleep and reset PD state. */
 		mci->aicr_pd = 0;
 		mci->pd_volt = 0;
-		mci->mivr = 4400000;
+		mci->pd_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+		mci->mivr = mci->default_mivr;
 		val.intval = 0;
 		ret = mt6360_charger_set_online(mci, &val);
 		if (ret)
@@ -607,8 +632,8 @@ static void mt6360_charger_apply_policy(struct mt6360_chg_info *mci, bool attach
 
 	dev_info(mci->dev,
 		 "charge policy applied: %s type, %u uV mivr, %u uA ichg, %u uA aicr, %u uA ieoc\n",
-		 mt6360_charger_usb_type_name(mci->psy_usb_type), mci->mivr, mci->ichg,
-		 aicr, mci->ieoc);
+		 mt6360_charger_usb_type_name(mt6360_charger_effective_usb_type(mci)),
+		 mci->mivr, mci->ichg, aicr, mci->ieoc);
 }
 
 static int mt6360_charger_get_property(struct power_supply *psy,
@@ -653,7 +678,7 @@ static int mt6360_charger_get_property(struct power_supply *psy,
 		ret = mt6360_charger_get_ieoc(mci, val);
 		break;
 	case POWER_SUPPLY_PROP_USB_TYPE:
-		val->intval = mci->psy_usb_type;
+		val->intval = mt6360_charger_effective_usb_type(mci);
 		break;
 	default:
 		ret = -ENODATA;
@@ -753,64 +778,170 @@ static enum power_supply_property mt6360_charger_properties[] = {
 	POWER_SUPPLY_PROP_USB_TYPE,
 };
 
-static void mt6360_charger_external_power_changed(struct power_supply *psy)
+struct mt6360_tcpc_match {
+	struct power_supply *psy;
+	char name[64];
+};
+
+static int mt6360_match_tcpc_child(struct device *dev, void *data)
 {
-	struct mt6360_chg_info *mci = power_supply_get_drvdata(psy);
+	struct mt6360_tcpc_match *match = data;
+	const char *dname = dev_name(dev);
+	char psy_name[64];
+
+	if (strncmp(dname, "mt6360-tcpc", 11) != 0)
+		return 0;
+
+	snprintf(psy_name, sizeof(psy_name), "tcpm-source-psy-%s", dname);
+	match->psy = power_supply_get_by_name(psy_name);
+	if (match->psy) {
+		strscpy(match->name, psy_name, sizeof(match->name));
+		return 1;
+	}
+	return 0;
+}
+
+static struct power_supply *mt6360_find_tcpm_psy(struct mt6360_chg_info *mci)
+{
+	struct mt6360_tcpc_match match = { };
+	unsigned long flags;
+	char cached[64];
+
+	spin_lock_irqsave(&mci->tcpm_lock, flags);
+	strscpy(cached, mci->tcpm_psy_name, sizeof(cached));
+	spin_unlock_irqrestore(&mci->tcpm_lock, flags);
+
+	if (cached[0]) {
+		struct power_supply *psy = power_supply_get_by_name(cached);
+
+		if (psy)
+			return psy;
+	}
+
+	if (mci->dev->parent &&
+	    device_for_each_child(mci->dev->parent, &match,
+				  mt6360_match_tcpc_child) &&
+	    match.psy) {
+		spin_lock_irqsave(&mci->tcpm_lock, flags);
+		strscpy(mci->tcpm_psy_name, match.name, sizeof(mci->tcpm_psy_name));
+		spin_unlock_irqrestore(&mci->tcpm_lock, flags);
+		return match.psy;
+	}
+
+	return NULL;
+}
+
+static void mt6360_charger_sync_tcpm(struct mt6360_chg_info *mci)
+{
+	struct power_supply *tcpm_psy;
 	union power_supply_propval val = { };
-	u32 pd_cur = 0;
-	u32 pd_volt = 0;
-	int ret;
+	u32 pd_cur = 0, pd_volt = 0, new_mivr = mci->default_mivr;
+	int pd_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	int online = 0, cur_max = 0, volt_now = 0;
+	int usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	bool changed, had_pd;
 
-	/* Query negotiated current and voltage from supplier */
-	ret = power_supply_get_property_from_supplier(psy,
-						      POWER_SUPPLY_PROP_CURRENT_MAX,
-						      &val);
-	if (!ret && val.intval > 0)
-		pd_cur = val.intval;
+	tcpm_psy = mt6360_find_tcpm_psy(mci);
+	if (!tcpm_psy)
+		return;
 
-	ret = power_supply_get_property_from_supplier(psy,
-						      POWER_SUPPLY_PROP_VOLTAGE_NOW,
-						      &val);
-	if (!ret && val.intval > 0)
-		pd_volt = val.intval;
+	if (!power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_ONLINE, &val))
+		online = val.intval;
+	if (!power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_USB_TYPE, &val))
+		usb_type = val.intval;
+	if (!power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val))
+		cur_max = val.intval;
+	if (!power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val))
+		volt_now = val.intval;
 
-	/* Fallback lookup by name if not linked directly */
-	if (!pd_cur || !pd_volt) {
-		struct power_supply *tcpm_psy = power_supply_get_by_name("tcpm-source-psy-mt6360-tcpc.6.auto");
-		if (tcpm_psy) {
-			if (!pd_cur && !power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val) && val.intval > 0)
-				pd_cur = val.intval;
-			if (!pd_volt && !power_supply_get_property(tcpm_psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val) && val.intval > 0)
-				pd_volt = val.intval;
-			power_supply_put(tcpm_psy);
+	power_supply_put(tcpm_psy);
+
+	if (online && cur_max > 0) {
+		pd_cur = cur_max;
+		pd_volt = volt_now > 0 ? volt_now : 0;
+		pd_usb_type = usb_type;
+		if (pd_volt >= 8000000) {
+			/* 9V contract: clamp to 2.0A max (18W target), set MIVR to 8.1V */
+			if (pd_cur > 2000000)
+				pd_cur = 2000000;
+			new_mivr = 8100000;
+		} else {
+			/* 5V contract: clamp to 3.0A max, use DT default MIVR */
+			if (pd_cur > 3000000)
+				pd_cur = 3000000;
+			new_mivr = mci->default_mivr;
 		}
 	}
 
-	/* Adjust MIVR and clamp current according to negotiated contract */
-	if (pd_volt >= 8000000) {
-		/* 9V contract: clamp to 2.0A max (18W target), set MIVR to 8.1V */
-		if (pd_cur > 2000000)
-			pd_cur = 2000000;
-		mci->mivr = 8100000;
-	} else {
-		/* 5V contract: clamp to 3.0A max, set MIVR to 4.4V */
-		if (pd_cur > 3000000)
-			pd_cur = 3000000;
-		mci->mivr = 4400000;
-	}
-
-	if (mci->aicr_pd != pd_cur || mci->pd_volt != pd_volt) {
+	mutex_lock(&mci->chgdet_lock);
+	changed = (mci->aicr_pd != pd_cur || mci->pd_volt != pd_volt ||
+		   mci->mivr != new_mivr || mci->pd_usb_type != pd_usb_type);
+	if (changed) {
+		had_pd = mci->aicr_pd > 0;
 		mci->aicr_pd = pd_cur;
 		mci->pd_volt = pd_volt;
-		dev_info(mci->dev, "PD contract negotiated: %u mV, %u uA, MIVR=%u uV\n",
-			 pd_volt / 1000, pd_cur, mci->mivr);
-		mutex_lock(&mci->chgdet_lock);
-		mt6360_charger_apply_policy(mci, true);
-		mutex_unlock(&mci->chgdet_lock);
-		power_supply_changed(psy);
-		if (mci->psy_bat)
-			power_supply_changed(mci->psy_bat);
+		mci->mivr = new_mivr;
+		mci->pd_usb_type = pd_usb_type;
+		if (pd_cur > 0)
+			dev_info(mci->dev,
+				 "Type-C/PD supply negotiated: %u mV, %u uA, MIVR=%u uV\n",
+				 pd_volt / 1000, pd_cur, new_mivr);
+		else if (had_pd)
+			dev_info(mci->dev,
+				 "Type-C/PD supply cleared, reverting to BC1.2 limits\n");
+		if (mci->pwr_rdy) {
+			mt6360_charger_apply_policy(mci, true);
+			power_supply_changed(mci->psy);
+			if (mci->psy_bat)
+				power_supply_changed(mci->psy_bat);
+		}
 	}
+	mutex_unlock(&mci->chgdet_lock);
+}
+
+static void mt6360_pd_work(struct work_struct *work)
+{
+	struct mt6360_chg_info *mci = container_of(work, struct mt6360_chg_info, pd_work);
+
+	mt6360_charger_sync_tcpm(mci);
+}
+
+static void mt6360_charger_external_power_changed(struct power_supply *psy)
+{
+	struct mt6360_chg_info *mci = power_supply_get_drvdata(psy);
+
+	schedule_work(&mci->pd_work);
+}
+
+static int mt6360_psy_notifier_cb(struct notifier_block *nb,
+				  unsigned long event, void *data)
+{
+	struct mt6360_chg_info *mci = container_of(nb, struct mt6360_chg_info, psy_nb);
+	struct power_supply *psy = data;
+	unsigned long flags;
+
+	if (event != PSY_EVENT_PROP_CHANGED)
+		return NOTIFY_OK;
+	if (!psy || psy == mci->psy || psy == mci->psy_bat ||
+	    !psy->desc || !psy->desc->name)
+		return NOTIFY_OK;
+	if (strncmp(psy->desc->name, "tcpm-source-psy-", 16) != 0)
+		return NOTIFY_OK;
+	if (psy->dev.parent && psy->dev.parent->parent &&
+	    psy->dev.parent->parent != mci->dev->parent)
+		return NOTIFY_OK;
+
+	spin_lock_irqsave(&mci->tcpm_lock, flags);
+	strscpy(mci->tcpm_psy_name, psy->desc->name, sizeof(mci->tcpm_psy_name));
+	spin_unlock_irqrestore(&mci->tcpm_lock, flags);
+
+	schedule_work(&mci->pd_work);
+	return NOTIFY_OK;
+}
+
+static void mt6360_psy_unreg_notifier(void *data)
+{
+	power_supply_unreg_notifier(data);
 }
 
 static const struct power_supply_desc mt6360_charger_desc = {
@@ -824,6 +955,8 @@ static const struct power_supply_desc mt6360_charger_desc = {
 	.usb_types		= BIT(POWER_SUPPLY_USB_TYPE_SDP) |
 				  BIT(POWER_SUPPLY_USB_TYPE_CDP) |
 				  BIT(POWER_SUPPLY_USB_TYPE_DCP) |
+				  BIT(POWER_SUPPLY_USB_TYPE_C) |
+				  BIT(POWER_SUPPLY_USB_TYPE_PD) |
 				  BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
 };
 
@@ -1201,6 +1334,7 @@ static void mt6360_chrdet_work(struct work_struct *work)
 				     work, struct mt6360_chg_info, chrdet_work);
 
 	mt6360_handle_chrdet_ext_evt(mci);
+	mt6360_charger_sync_tcpm(mci);
 }
 
 static irqreturn_t mt6360_pmu_chrdet_ext_evt_handler(int irq, void *data)
@@ -1365,12 +1499,17 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 	mci->dev = &pdev->dev;
 	mci->vinovp = 6500000;
 	mci->ui_soc = -1;
+	mci->pd_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	mutex_init(&mci->chgdet_lock);
 	mutex_init(&mci->soc_lock);
+	spin_lock_init(&mci->tcpm_lock);
 	platform_set_drvdata(pdev, mci);
 	ret = devm_work_autocancel(&pdev->dev, &mci->chrdet_work, mt6360_chrdet_work);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret, "Failed to set delayed work\n");
+	ret = devm_work_autocancel(&pdev->dev, &mci->pd_work, mt6360_pd_work);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to set PD work\n");
 
 	ret = device_property_read_u32(&pdev->dev, "richtek,vinovp-microvolt", &mci->vinovp);
 	if (ret)
@@ -1394,6 +1533,7 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 	device_property_read_u32(&pdev->dev, "richtek,cdp-input-current-microamp", &mci->aicr_cdp);
 	device_property_read_u32(&pdev->dev, "richtek,dcp-input-current-microamp", &mci->aicr_dcp);
 	device_property_read_u32(&pdev->dev, "richtek,mivr-microvolt", &mci->mivr);
+	mci->default_mivr = mci->mivr;
 	device_property_read_u32(&pdev->dev, "richtek,eoc-current-microamp", &mci->ieoc);
 	device_property_read_u32(&pdev->dev, "richtek,precharge-current-microamp", &mci->iprec);
 
@@ -1469,6 +1609,15 @@ static int mt6360_charger_probe(struct platform_device *pdev)
 						&config);
 	if (IS_ERR(mci->otg_rdev))
 		return PTR_ERR(mci->otg_rdev);
+
+	mci->psy_nb.notifier_call = mt6360_psy_notifier_cb;
+	ret = power_supply_reg_notifier(&mci->psy_nb);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "Failed to register psy notifier\n");
+	ret = devm_add_action_or_reset(&pdev->dev, mt6360_psy_unreg_notifier,
+				       &mci->psy_nb);
+	if (ret)
+		return ret;
 
 	schedule_work(&mci->chrdet_work);
 

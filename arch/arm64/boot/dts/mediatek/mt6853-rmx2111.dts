@@ -1449,11 +1449,15 @@
 
 		charger: charger {
 			compatible = "mediatek,mt6360-chg";
-			richtek,vinovp-microvolt = <14500000>;
-			richtek,charge-current-microamp = <2000000>;
+			/*
+			 * RMX2111 (Project 20611) is a 5V-only VOOC 4.0 board
+			 * with an external ~6.5V hardware VBUS OVP.
+			 */
+			richtek,vinovp-microvolt = <6500000>;
+			richtek,charge-current-microamp = <3000000>;
 			richtek,sdp-input-current-microamp = <500000>;
 			richtek,cdp-input-current-microamp = <1500000>;
-			richtek,dcp-input-current-microamp = <1500000>;
+			richtek,dcp-input-current-microamp = <2000000>;
 			richtek,mivr-microvolt = <4400000>;
 			richtek,eoc-current-microamp = <150000>;
 			richtek,precharge-current-microamp = <200000>;
@@ -1480,16 +1484,20 @@
 				data-role = "dual";
 				power-role = "dual";
 				try-power-role = "sink";
-				op-sink-microwatt = <18000000>;
+				op-sink-microwatt = <15000000>;
 
 				source-pdos = <PDO_FIXED(5000, 1000,
 							 PDO_FIXED_DUAL_ROLE |
 							 PDO_FIXED_DATA_SWAP)>;
+				/*
+				 * RMX2111 (Project 20611) is a 5V/6A VOOC 4.0 board with an external
+				 * ~6.5V VBUS OVP (stock charger_hv_thr = 5800 mV, sink-pdos = 5V/2A,
+				 * 5V/3A). Requesting 9V trips board OVP and causes a 9V <-> 5V reset
+				 * loop, so advertise 5V/3A (15W) PD only.
+				 */
 				sink-pdos = <PDO_FIXED(5000, 3000,
-							 PDO_FIXED_DUAL_ROLE |
-							 PDO_FIXED_DATA_SWAP |
-							 PDO_FIXED_HIGHER_CAP)
-					     PDO_FIXED(9000, 2000, 0)>;
+						       PDO_FIXED_DUAL_ROLE |
+						       PDO_FIXED_DATA_SWAP)>;
 
 				ports {
 					#address-cells = <1>;

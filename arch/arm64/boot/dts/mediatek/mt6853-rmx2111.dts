@@ -892,6 +892,26 @@
 		};
 	};
 
+	msdc1_pins_uhs: msdc1-pins-uhs {
+		pins-clk {
+			pinmux = <(MTK_PIN_NO(125) | 1)>;
+			input-enable;
+			drive-strength = <6>;
+			bias-pull-down = <MTK_PUPD_SET_R1R0_10>;
+		};
+
+		pins-cmd-dat {
+			pinmux = <(MTK_PIN_NO(126) | 1)>,
+				 <(MTK_PIN_NO(127) | 1)>,
+				 <(MTK_PIN_NO(128) | 1)>,
+				 <(MTK_PIN_NO(129) | 1)>,
+				 <(MTK_PIN_NO(130) | 1)>;
+			input-enable;
+			drive-strength = <6>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
+
 	aud_clk_mosi_off_pins: aud-clk-mosi-off-pins {
 		pins {
 			pinmux = <(MTK_PIN_NO(152) | 1)>,
@@ -1679,10 +1699,15 @@
 &mmc1 {
 	pinctrl-names = "default", "state_uhs";
 	pinctrl-0 = <&msdc1_pins_default>;
-	pinctrl-1 = <&msdc1_pins_default>;
+	pinctrl-1 = <&msdc1_pins_uhs>;
 	bus-width = <4>;
-	max-frequency = <25000000>;
-	no-1-8-v;
+	max-frequency = <200000000>;
+	cap-sd-highspeed;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	sd-uhs-ddr50;
 	vmmc-supply = <&mt6360_ldo5>;
 	vqmmc-supply = <&mt6360_ldo3>;
 	no-mmc;

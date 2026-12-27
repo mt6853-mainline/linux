@@ -34,6 +34,11 @@ static const char * const spi_parents[] = {
 	"clk26m", "mainpll_d5_d4", "mainpll_d6_d4", "msdcpll_d4",
 };
 
+static const char * const msdc30_1_parents[] = {
+	"tck_26m_mx9_ck", "univpll_d6_d2", "mainpll_d6_d2",
+	"mainpll_d7_d2", "msdcpll_d2",
+};
+
 static const char * const audio_parents[] = {
 	"clk26m", "mainpll_d5_d8", "mainpll_d7_d8", "mainpll_d4_d16",
 };
@@ -120,6 +125,7 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR_FLAGS(CLK_TOP_UNIVPLL_D6, "univpll_d6", "univpll", 1, 6, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D5_D4, "mainpll_d5_d4", "mainpll", 1, 20, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D6_D4, "mainpll_d6_d4", "mainpll", 1, 24, 0),
+	FACTOR_FLAGS(CLK_TOP_MSDCPLL_D2, "msdcpll_d2", "msdcpll", 1, 2, 0),
 	FACTOR_FLAGS(CLK_TOP_MSDCPLL_D4, "msdcpll_d4", "msdcpll", 1, 4, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D4, "mainpll_d4", "mainpll", 1, 4, 0),
 	FACTOR_FLAGS(CLK_TOP_MAINPLL_D4_D2, "mainpll_d4_d2", "mainpll_d4", 1, 2, 0),
@@ -172,6 +178,7 @@ static const struct mtk_fixed_factor mt6853_top_divs[] = {
 	FACTOR(CLK_TOP_VENC, "venc_ck", "venc_sel", 1, 1),
 	FACTOR(CLK_TOP_UNIVPLL_D5_D4, "univpll_d5_d4", "univpll", 1, 20),
 	FACTOR(CLK_TOP_VDEC, "vdec_ck", "vdec_sel", 1, 1),
+	FACTOR(CLK_TOP_MSDC30_1, "msdc30_1_ck", "msdc30_1_sel", 1, 1),
 };
 
 static const struct mtk_mux mt6853_top_muxes[] = {
@@ -187,6 +194,8 @@ static const struct mtk_mux mt6853_top_muxes[] = {
 		    0x50, 0x54, 0x58, 18, 1),
 	MUX_CLR_SET_UPD(CLK_TOP_SPI_SEL, "spi_sel", spi_parents,
 			0x70, 0x74, 0x78, 16, 2, 0x4, 26),
+	MUX_GATE_CLR_SET_UPD(CLK_TOP_MSDC30_1_SEL, "msdc30_1_sel", msdc30_1_parents,
+			     0x080, 0x084, 0x088, 8, 3, 15, 0x004, 29),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUDIO_SEL, "audio_sel", audio_parents,
 			     0x080, 0x084, 0x088, 24, 2, 31, 0x008, 0),
 	MUX_GATE_CLR_SET_UPD(CLK_TOP_AUD_INTBUS_SEL, "aud_intbus_sel", aud_intbus_parents,

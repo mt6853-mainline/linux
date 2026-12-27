@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#include <linux/suspend.h>
 
 #define MT6853_SIP_CORE_OFF MTK_SIP_SMC_CMD(0x212)
 #define MT6853_MAX_CPUS 8
@@ -33,6 +34,13 @@ static int __init mt6853_cpuhp_init(void)
 {
 	if (!of_machine_is_compatible("mediatek,mt6853"))
 		return -ENODEV;
+
+#ifdef CONFIG_SUSPEND
+	if (mem_sleep_default == PM_SUSPEND_MAX) {
+		mem_sleep_default = PM_SUSPEND_TO_IDLE;
+		mem_sleep_current = PM_SUSPEND_TO_IDLE;
+	}
+#endif
 
 	mt6853_cpuhp_state = cpuhp_setup_state_nocalls(CPUHP_BP_PREPARE_DYN,
 			"soc/mediatek/mt6853:core-off", NULL,

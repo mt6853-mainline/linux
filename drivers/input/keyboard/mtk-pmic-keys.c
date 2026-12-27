@@ -222,6 +222,39 @@ static irqreturn_t mtk_pmic_keys_irq_handler_thread(int irq, void *data)
 	struct mtk_pmic_keys_info *info = data;
 	u32 key_deb, pressed;
 
+	if (info->irq_r > 0) {
+		if (irq == info->irq_r) {
+			input_report_key(info->keys->input_dev,
+					 info->keycode, 0);
+			input_sync(info->keys->input_dev);
+			dev_dbg(info->keys->dev, "(released) key =%d using PMIC\n",
+				info->keycode);
+			return IRQ_HANDLED;
+		}
+
+		regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
+		key_deb &= info->regs->deb_mask;
+		pressed = !key_deb;
+
+		if (!pressed) {
+			input_report_key(info->keys->input_dev,
+					 info->keycode, 1);
+			input_sync(info->keys->input_dev);
+			input_report_key(info->keys->input_dev,
+					 info->keycode, 0);
+			input_sync(info->keys->input_dev);
+			dev_dbg(info->keys->dev, "(tap) key =%d using PMIC\n",
+				info->keycode);
+			return IRQ_HANDLED;
+		}
+
+		input_report_key(info->keys->input_dev, info->keycode, 1);
+		input_sync(info->keys->input_dev);
+		dev_dbg(info->keys->dev, "(pressed) key =%d using PMIC\n",
+			info->keycode);
+		return IRQ_HANDLED;
+	}
+
 	regmap_read(info->keys->regmap, info->regs->deb_reg, &key_deb);
 
 	key_deb &= info->regs->deb_mask;

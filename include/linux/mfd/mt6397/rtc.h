@@ -17,6 +17,9 @@
 #include <linux/rtc.h>
 
 #define RTC_BBPU               0x0000
+#define RTC_BBPU_PWREN         BIT(0)
+#define RTC_BBPU_CLR           BIT(1)
+#define RTC_BBPU_RELOAD        BIT(5)
 #define RTC_BBPU_CBUSY         BIT(6)
 #define RTC_BBPU_KEY            (0x43 << 8)
 
@@ -67,6 +70,11 @@
 #define RTC_PDN2               0x002e
 #define RTC_PDN2_PWRON_ALARM   BIT(4)
 
+#define MT6359_PPCCTL0         0x0a08
+#define MT6359_RG_PWRHOLD      BIT(0)
+#define MT6359_PSEQ_ELR1       0x0a56
+#define MT6359_RG_SDN_DLY_ENB  BIT(8)
+
 #define MTK_RTC_POLL_DELAY_US  10
 #define MTK_RTC_POLL_TIMEOUT   (jiffies_to_usecs(HZ))
 
@@ -74,6 +82,7 @@ struct mtk_rtc_data {
 	u32                     wrtgr;
 	u32                     year_offset;
 	bool                    has_reboot_mode;
+	bool                    has_poweroff;
 };
 
 struct mt6397_rtc {

@@ -4,6 +4,7 @@
 * Author: Tianping.Fang <tianping.fang@mediatek.com>
 */
 
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/mt6397/core.h>
@@ -242,6 +243,42 @@ static const struct rtc_class_ops mtk_rtc_ops = {
 	.set_alarm  = mtk_rtc_set_alarm,
 };
 
+static int mtk_rtc_power_off(struct sys_off_data *data)
+{
+	struct mt6397_rtc *rtc = data->cb_data;
+	unsigned int val;
+	int ret;
+
+	regmap_write(rtc->regmap, rtc->addr_base + RTC_BBPU,
+		     RTC_BBPU_KEY | RTC_BBPU_CLR | RTC_BBPU_PWREN);
+	regmap_write(rtc->regmap, rtc->addr_base + RTC_AL_MASK,
+		     RTC_AL_MASK_DOW);
+	mtk_rtc_write_trigger(rtc);
+
+	ret = regmap_read_poll_timeout(rtc->regmap,
+				       rtc->addr_base + RTC_BBPU, val,
+				       !(val & RTC_BBPU_CLR),
+				       1000, 500000);
+	if (ret)
+		dev_warn(rtc->rtc_dev->dev.parent,
+			 "RTC_BBPU clear timeout during poweroff: %d\n", ret);
+
+	regmap_update_bits(rtc->regmap, MT6359_PSEQ_ELR1,
+			   MT6359_RG_SDN_DLY_ENB, 0);
+
+	if (!regmap_read(rtc->regmap, rtc->addr_base + RTC_BBPU, &val)) {
+		regmap_write(rtc->regmap, rtc->addr_base + RTC_BBPU,
+			     val | RTC_BBPU_KEY | RTC_BBPU_RELOAD);
+		mtk_rtc_write_trigger(rtc);
+	}
+
+	regmap_update_bits(rtc->regmap, MT6359_PPCCTL0, MT6359_RG_PWRHOLD, 0);
+
+	mdelay(1000);
+
+	return NOTIFY_DONE;
+}
+
 static int mtk_rtc_reboot_notifier(struct notifier_block *nb,
 				   unsigned long action, void *data)
 {
@@ -354,6 +391,18 @@ static int mtk_rtc_probe(struct platform_device *pdev)
 				 ret);
 	}
 
+	if (rtc->data->has_poweroff) {
+		ret = devm_register_sys_off_handler(&pdev->dev,
+						    SYS_OFF_MODE_POWER_OFF,
+						    SYS_OFF_PRIO_HIGH,
+						    mtk_rtc_power_off,
+						    rtc);
+		if (ret)
+			dev_warn(&pdev->dev,
+				 "Failed to register power-off handler: %d\n",
+				 ret);
+	}
+
 	return 0;
 }
 
@@ -391,6 +440,7 @@ static const struct mtk_rtc_data mt6359_rtc_data = {
 	/* Firmware stores years since 1968 to preserve the HW leap-year cycle. */
 	.year_offset = 68,
 	.has_reboot_mode = true,
+	.has_poweroff = true,
 };
 
 static const struct mtk_rtc_data mt6397_rtc_data = {

@@ -103,7 +103,7 @@ static __poll_t fops_vcodec_poll(struct file *file,
 	__poll_t res = v4l2_m2m_fop_poll(file, wait);
 
 	/* Avoid spurious POLLERR before CAPTURE queue has buffers (FFmpeg 5.1) */
-	if (ctx->state < MTK_STATE_HEADER &&
+	if ((ctx->state < MTK_STATE_HEADER || ctx->res_chg_pending) &&
 	    !v4l2_event_pending(&ctx->fh))
 		res &= ~EPOLLERR;
 	return res;

@@ -97,10 +97,12 @@ int vcu_dec_ipi_handler(void *data, unsigned int len, void *priv)
 				ret = wait_event_interruptible_timeout(
 					vcu->ctx->fm_wq,
 					v4l2_m2m_num_dst_bufs_ready(vcu->ctx->m2m_ctx) > 0 ||
-					vcu->ctx->state >= MTK_STATE_FLUSH,
+					vcu->ctx->state >= MTK_STATE_FLUSH ||
+					vcu->ctx->aborting,
 					timeout_jiff);
 				pfb = mtk_vcodec_get_fb(vcu->ctx);
-				if (vcu->ctx->state >= MTK_STATE_FLUSH || ret <= 0)
+				if (vcu->ctx->state >= MTK_STATE_FLUSH ||
+				    vcu->ctx->aborting || ret <= 0)
 					break;
 			}
 			vsi->dec.vdec_fb_va = (u64)(uintptr_t)pfb;

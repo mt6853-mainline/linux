@@ -147,6 +147,21 @@ void mtk_enc_put_buf(struct mtk_vcodec_ctx *ctx)
 		if (src_vb && dst_vb) {
 			if (res.is_key_frm)
 				dst_vb->flags |= V4L2_BUF_FLAG_KEYFRAME;
+			if (ctx->enc_seq_hdr_sz &&
+			    (!ctx->enc_seq_hdr_sent ||
+			     (res.is_key_frm && ctx->enc_params.prependheader))) {
+				u8 *va = vb2_plane_vaddr(&dst_vb->vb2_buf, 0);
+				size_t cap = vb2_plane_size(&dst_vb->vb2_buf, 0);
+
+				if (va && res.bs_size + ctx->enc_seq_hdr_sz <= cap) {
+					memmove(va + ctx->enc_seq_hdr_sz, va,
+						res.bs_size);
+					memcpy(va, ctx->enc_seq_hdr,
+					       ctx->enc_seq_hdr_sz);
+					res.bs_size += ctx->enc_seq_hdr_sz;
+				}
+				ctx->enc_seq_hdr_sent = 1;
+			}
 			dst_vb->vb2_buf.timestamp = src_vb->vb2_buf.timestamp;
 			dst_vb->timecode = src_vb->timecode;
 			dst_vb->sequence = src_vb->sequence;
@@ -172,7 +187,8 @@ static void mtk_venc_worker(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&ctx->worker_lock);
-	if (ctx->state != MTK_STATE_HEADER && ctx->state != MTK_STATE_INIT) {
+	if ((ctx->state != MTK_STATE_HEADER && ctx->state != MTK_STATE_INIT) ||
+	    ctx->aborting) {
 		v4l2_m2m_job_finish(dev->m2m_dev_enc, ctx->m2m_ctx);
 		mutex_unlock(&ctx->worker_lock);
 		return;
@@ -214,10 +230,40 @@ static void mtk_venc_worker(struct work_struct *work)
 	if (ctx->state == MTK_STATE_INIT) {
 		u32 cap_fmt = ctx->q_data[MTK_Q_DATA_DST].fmt->fourcc;
 
-		if (cap_fmt == V4L2_PIX_FMT_VP8 ||
-		    cap_fmt == V4L2_PIX_FMT_H263 ||
+		if (cap_fmt == V4L2_PIX_FMT_HEVC &&
 		    ctx->enc_params.seq_hdr_mode ==
 			V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME) {
+			memset(&res, 0, sizeof(res));
+			ret = venc_if_encode(ctx, VENC_START_OPT_ENCODE_SEQUENCE_HEADER,
+					     NULL, &dst_info->bs_buf, &res);
+			venc_if_get_param(ctx, VENC_GET_PARAM_FREE_BUFFERS, &res);
+			if (!ret && res.bs_size > 0 &&
+			    res.bs_size <= sizeof(ctx->enc_seq_hdr) &&
+			    dst_info->bs_buf.va) {
+				memcpy(ctx->enc_seq_hdr, dst_info->bs_buf.va,
+				       res.bs_size);
+				ctx->enc_seq_hdr_sz = res.bs_size;
+				ctx->state = MTK_STATE_HEADER;
+			} else {
+				v4l2_m2m_dst_buf_remove(ctx->m2m_ctx);
+				mtk_v4l2_err("[%d] seq hdr encode failed ret=%d bs_va=0x%lx sz=%u",
+					     ctx->id, ret, res.bs_va, res.bs_size);
+				ctx->state = MTK_STATE_ABORT;
+				{
+					static const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+
+					v4l2_event_queue_fh(&ctx->fh, &ev);
+				}
+				dst_vb->vb2_buf.planes[0].bytesused = 0;
+				v4l2_m2m_buf_done(dst_vb, VB2_BUF_STATE_ERROR);
+				v4l2_m2m_job_finish(dev->m2m_dev_enc, ctx->m2m_ctx);
+				mutex_unlock(&ctx->worker_lock);
+				return;
+			}
+		} else if (cap_fmt == V4L2_PIX_FMT_VP8 ||
+			   cap_fmt == V4L2_PIX_FMT_H263 ||
+			   ctx->enc_params.seq_hdr_mode ==
+				V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME) {
 			ctx->state = MTK_STATE_HEADER;
 		} else {
 			memset(&res, 0, sizeof(res));
@@ -299,7 +345,8 @@ static int m2mops_venc_job_ready(void *m2m_priv)
 {
 	struct mtk_vcodec_ctx *ctx = m2m_priv;
 
-	if (ctx->state != MTK_STATE_INIT && ctx->state != MTK_STATE_HEADER)
+	if ((ctx->state != MTK_STATE_INIT && ctx->state != MTK_STATE_HEADER) ||
+	    ctx->aborting)
 		return 0;
 	if (!v4l2_m2m_num_src_bufs_ready(ctx->m2m_ctx) ||
 	    !v4l2_m2m_num_dst_bufs_ready(ctx->m2m_ctx))
@@ -311,7 +358,7 @@ static void m2mops_venc_job_abort(void *priv)
 {
 	struct mtk_vcodec_ctx *ctx = priv;
 
-	ctx->state = MTK_STATE_ABORT;
+	ctx->aborting = true;
 }
 
 const struct v4l2_m2m_ops mtk_venc_m2m_ops = {
@@ -604,6 +651,8 @@ static int vb2ops_venc_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct venc_enc_param prm;
 	int ret;
 
+	ctx->aborting = false;
+	ctx->enc_seq_hdr_sent = 0;
 	if (V4L2_TYPE_IS_OUTPUT(q->type) && ctx->state == MTK_STATE_FREE) {
 		ret = venc_if_init(ctx, ctx->q_data[MTK_Q_DATA_DST].fmt->fourcc);
 		if (ret) {
@@ -625,13 +674,27 @@ static void vb2ops_venc_stop_streaming(struct vb2_queue *q)
 {
 	struct mtk_vcodec_ctx *ctx = vb2_get_drv_priv(q);
 	struct vb2_v4l2_buffer *vb;
+	struct vb2_buffer *b;
+	unsigned int i;
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
-		while ((vb = v4l2_m2m_src_buf_remove(ctx->m2m_ctx)))
-			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+		while ((vb = v4l2_m2m_src_buf_remove(ctx->m2m_ctx))) {
+			if (vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+		}
 	} else {
-		while ((vb = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx)))
-			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+		while ((vb = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx))) {
+			if (vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+		}
+	}
+
+	for (i = 0; i < q->max_num_buffers; i++) {
+		b = vb2_get_buffer(q, i);
+		if (!b || b->state != VB2_BUF_STATE_ACTIVE)
+			continue;
+		vb = to_vb2_v4l2_buffer(b);
+		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 	}
 }
 
@@ -721,7 +784,8 @@ int mtk_vcodec_enc_ctrls_setup(struct mtk_vcodec_ctx *ctx)
 			       V4L2_MPEG_VIDEO_BITRATE_MODE_VBR);
 	v4l2_ctrl_new_std_menu(h, &mtk_vcodec_enc_ctrl_ops,
 			       V4L2_CID_MPEG_VIDEO_HEADER_MODE,
-			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME, 0,
+			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME,
+			       BIT(V4L2_MPEG_VIDEO_HEADER_MODE_SEPARATE),
 			       V4L2_MPEG_VIDEO_HEADER_MODE_JOINED_WITH_1ST_FRAME);
 	v4l2_ctrl_new_std_menu(h, &mtk_vcodec_enc_ctrl_ops,
 			       V4L2_CID_MPEG_VIDEO_H264_PROFILE,
@@ -814,6 +878,7 @@ int mtk_vcodec_enc_queue_init(void *priv, struct vb2_queue *src_vq,
 
 void mtk_vcodec_enc_empty_queues(struct file *file, struct mtk_vcodec_ctx *ctx)
 {
+	ctx->aborting = true;
 	ctx->state = MTK_STATE_ABORT;
 	flush_work(&ctx->encode_work);
 	v4l2_m2m_streamoff(file, ctx->m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT_MPLANE);

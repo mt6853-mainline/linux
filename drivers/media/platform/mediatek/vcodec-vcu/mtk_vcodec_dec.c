@@ -252,7 +252,8 @@ static struct vb2_buffer *get_display_buffer(struct mtk_vcodec_ctx *ctx,
 	num_planes = dstbuf->vb.vb2_buf.num_planes;
 
 	mutex_lock(&ctx->buf_lock);
-	if (dstbuf->used) {
+	if (dstbuf->used && !dstbuf->ready_to_display &&
+	    dstbuf->vb.vb2_buf.state == VB2_BUF_STATE_ACTIVE) {
 		if (ctx->detile_to_nv12 && dstbuf->hw_va) {
 			struct device *dev = &ctx->dev->plat_dev->dev;
 			u8 *user_dst = vb2_plane_vaddr(&dstbuf->vb.vb2_buf, 0);
@@ -279,6 +280,7 @@ static struct vb2_buffer *get_display_buffer(struct mtk_vcodec_ctx *ctx,
 		}
 
 		dstbuf->ready_to_display = true;
+		dstbuf->queued_in_v4l2 = false;
 		dstbuf->vb.vb2_buf.timestamp = disp->timestamp;
 		if (got_early_eos && disp->timestamp == ctx->input_max_ts)
 			dstbuf->vb.flags |= V4L2_BUF_FLAG_LAST;
@@ -310,9 +312,13 @@ static struct vb2_buffer *get_free_buffer(struct mtk_vcodec_ctx *ctx)
 	mutex_lock(&ctx->buf_lock);
 	if (dstbuf->used) {
 		dstbuf->used = false;
-		if (dstbuf->queued_in_v4l2 && !dstbuf->queued_in_vb2) {
+		if (dstbuf->queued_in_v4l2 && !dstbuf->queued_in_vb2 &&
+		    dstbuf->vb.vb2_buf.state == VB2_BUF_STATE_ACTIVE) {
 			v4l2_m2m_buf_queue_check(ctx->m2m_ctx, &dstbuf->vb);
 			dstbuf->queued_in_vb2 = true;
+			mutex_unlock(&ctx->buf_lock);
+			wake_up_interruptible(&ctx->fm_wq);
+			return &dstbuf->vb.vb2_buf;
 		}
 	}
 	mutex_unlock(&ctx->buf_lock);
@@ -333,7 +339,8 @@ static void clean_free_bs_buffer(struct mtk_vcodec_ctx *ctx,
 		srcbuf = container_of(free_bs, struct mtk_video_dec_buf, bs_buffer);
 		if (srcbuf->used) {
 			srcbuf->used = false;
-			v4l2_m2m_buf_done(&srcbuf->vb, VB2_BUF_STATE_DONE);
+			if (srcbuf->vb.vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(&srcbuf->vb, VB2_BUF_STATE_DONE);
 		}
 	} while (free_bs);
 
@@ -341,7 +348,8 @@ static void clean_free_bs_buffer(struct mtk_vcodec_ctx *ctx,
 		srcbuf = container_of(current_bs, struct mtk_video_dec_buf, bs_buffer);
 		if (srcbuf->used) {
 			srcbuf->used = false;
-			v4l2_m2m_buf_done(&srcbuf->vb, VB2_BUF_STATE_DONE);
+			if (srcbuf->vb.vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(&srcbuf->vb, VB2_BUF_STATE_DONE);
 		}
 	}
 }
@@ -418,7 +426,7 @@ static void mtk_vdec_worker(struct work_struct *work)
 	int ret, i;
 
 	mutex_lock(&ctx->worker_lock);
-	if (ctx->state != MTK_STATE_HEADER) {
+	if (ctx->state != MTK_STATE_HEADER || ctx->aborting || ctx->res_chg_pending) {
 		v4l2_m2m_job_finish(dev->m2m_dev_dec, ctx->m2m_ctx);
 		mutex_unlock(&ctx->worker_lock);
 		return;
@@ -450,7 +458,8 @@ static void mtk_vdec_worker(struct work_struct *work)
 			for (i = 0; i < dst_vb->vb2_buf.num_planes; i++)
 				vb2_set_plane_payload(&dst_vb->vb2_buf, i, 0);
 			dst_vb->flags |= V4L2_BUF_FLAG_LAST;
-			v4l2_m2m_buf_done(dst_vb, VB2_BUF_STATE_DONE);
+			if (dst_vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(dst_vb, VB2_BUF_STATE_DONE);
 		}
 		ctx->state = MTK_STATE_FLUSH;
 		queue_eos_event(ctx);
@@ -541,13 +550,16 @@ static void mtk_vdec_worker(struct work_struct *work)
 			if (ret == -EIO) {
 				ctx->state = MTK_STATE_ABORT;
 				queue_error_event(ctx);
-				v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_ERROR);
+				if (src_vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+					v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_ERROR);
 			} else if (src_chg & VDEC_HW_NOT_SUPPORT) {
 				ctx->state = MTK_STATE_FLUSH;
 				queue_error_event(ctx);
-				v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_DONE);
+				if (src_vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+					v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_DONE);
 			} else {
-				v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_DONE);
+				if (src_vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+					v4l2_m2m_buf_done(src_vb, VB2_BUF_STATE_DONE);
 			}
 		} else if (ret == -EIO) {
 			ctx->state = MTK_STATE_ABORT;
@@ -562,11 +574,31 @@ static void mtk_vdec_worker(struct work_struct *work)
 	}
 
 	if (src_chg & VDEC_RES_CHANGE) {
+		u32 old_w = ctx->picinfo.buf_w;
+		u32 old_h = ctx->picinfo.buf_h;
+		int old_dpb = ctx->dpb_size;
+
 		vdec_if_get_param(ctx, GET_PARAM_PIC_INFO, &ctx->picinfo);
 		vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &ctx->crop_rect);
 		vdec_if_get_param(ctx, GET_PARAM_DPB_SIZE, &ctx->dpb_size);
 		ctx->hw_cap_fourcc = ctx->picinfo.fourcc;
-		queue_res_chg_event(ctx);
+		ctx->q_data[MTK_Q_DATA_DST].coded_width = ctx->picinfo.buf_w;
+		ctx->q_data[MTK_Q_DATA_DST].coded_height = ctx->picinfo.buf_h;
+		ctx->q_data[MTK_Q_DATA_DST].visible_width = ctx->picinfo.pic_w;
+		ctx->q_data[MTK_Q_DATA_DST].visible_height = ctx->picinfo.pic_h;
+		if (ctx->detile_to_nv12) {
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[0] =
+				ctx->picinfo.buf_w * ctx->picinfo.buf_h * 3 / 2;
+		} else {
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[0] = ctx->picinfo.fb_sz[0];
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[1] = ctx->picinfo.fb_sz[1];
+		}
+		if (ctx->picinfo.buf_w != old_w ||
+		    ctx->picinfo.buf_h != old_h ||
+		    ctx->dpb_size > old_dpb) {
+			ctx->res_chg_pending = true;
+			queue_res_chg_event(ctx);
+		}
 	} else if (src_chg & VDEC_CROP_CHANGED) {
 		vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &ctx->crop_rect);
 		queue_res_chg_event(ctx);
@@ -592,7 +624,7 @@ static int m2mops_vdec_job_ready(void *m2m_priv)
 {
 	struct mtk_vcodec_ctx *ctx = m2m_priv;
 
-	if (ctx->state != MTK_STATE_HEADER)
+	if (ctx->state != MTK_STATE_HEADER || ctx->aborting || ctx->res_chg_pending)
 		return 0;
 	if (!v4l2_m2m_num_src_bufs_ready(ctx->m2m_ctx))
 		return 0;
@@ -605,7 +637,8 @@ static void m2mops_vdec_job_abort(void *priv)
 {
 	struct mtk_vcodec_ctx *ctx = priv;
 
-	ctx->state = MTK_STATE_ABORT;
+	ctx->aborting = true;
+	wake_up_interruptible(&ctx->fm_wq);
 }
 
 const struct v4l2_m2m_ops mtk_vdec_m2m_ops = {
@@ -1013,10 +1046,16 @@ static void vb2ops_vdec_buf_queue(struct vb2_buffer *vb)
 	ret = vdec_if_decode(ctx, src_mem, NULL, &src_chg);
 	if (ret || !(src_chg & VDEC_RES_CHANGE) ||
 	    (src_chg & (VDEC_HW_NOT_SUPPORT | VDEC_NEED_SEQ_HEADER))) {
-		mtk_v4l2_err("[%d] header parse ret=%d src_chg=0x%x sz=%zu",
-			     ctx->id, ret, src_chg, src_mem->size);
+		if ((src_chg & VDEC_NEED_SEQ_HEADER) &&
+		    ret != -EIO && !(src_chg & VDEC_HW_NOT_SUPPORT))
+			pr_debug("[MTK_VDEC][%d] need seq header ret=%d src_chg=0x%x sz=%zu\n",
+				 ctx->id, ret, src_chg, src_mem->size);
+		else
+			mtk_v4l2_err("[%d] header parse ret=%d src_chg=0x%x sz=%zu",
+				     ctx->id, ret, src_chg, src_mem->size);
 		v4l2_m2m_src_buf_remove(ctx->m2m_ctx);
-		v4l2_m2m_buf_done(vb2_v4l2, VB2_BUF_STATE_DONE);
+		if (vb2_v4l2->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+			v4l2_m2m_buf_done(vb2_v4l2, VB2_BUF_STATE_DONE);
 		if (ret == -EIO || (src_chg & VDEC_HW_NOT_SUPPORT)) {
 			ctx->state = MTK_STATE_ABORT;
 			queue_error_event(ctx);
@@ -1027,6 +1066,7 @@ static void vb2ops_vdec_buf_queue(struct vb2_buffer *vb)
 	{
 		u32 num_p = 1;
 		u32 fcc;
+		struct vb2_queue *dst_vq;
 
 		vdec_if_get_param(ctx, GET_PARAM_PIC_INFO, &ctx->picinfo);
 		vdec_if_get_param(ctx, GET_PARAM_CROP_INFO, &ctx->crop_rect);
@@ -1040,10 +1080,31 @@ static void vb2ops_vdec_buf_queue(struct vb2_buffer *vb)
 			(fcc >> 16) & 0xff, (fcc >> 24) & 0xff,
 			ctx->picinfo.fb_sz[0], ctx->picinfo.fb_sz[1],
 			ctx->dpb_size, ctx->input_driven);
+
+		dst_vq = v4l2_m2m_get_vq(ctx->m2m_ctx,
+					 V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
+		if (dst_vq && vb2_is_streaming(dst_vq)) {
+			size_t need_sz = ctx->detile_to_nv12 ?
+				(size_t)ctx->picinfo.buf_w * ctx->picinfo.buf_h * 3 / 2 :
+				ctx->picinfo.fb_sz[0];
+
+			if (ctx->q_data[MTK_Q_DATA_DST].coded_width != ctx->picinfo.buf_w ||
+			    ctx->q_data[MTK_Q_DATA_DST].coded_height != ctx->picinfo.buf_h ||
+			    ctx->q_data[MTK_Q_DATA_DST].sizeimage[0] < need_sz)
+				ctx->res_chg_pending = true;
+		}
+
 		ctx->q_data[MTK_Q_DATA_DST].coded_width = ctx->picinfo.buf_w;
 		ctx->q_data[MTK_Q_DATA_DST].coded_height = ctx->picinfo.buf_h;
 		ctx->q_data[MTK_Q_DATA_DST].visible_width = ctx->picinfo.pic_w;
 		ctx->q_data[MTK_Q_DATA_DST].visible_height = ctx->picinfo.pic_h;
+		if (ctx->detile_to_nv12) {
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[0] =
+				ctx->picinfo.buf_w * ctx->picinfo.buf_h * 3 / 2;
+		} else {
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[0] = ctx->picinfo.fb_sz[0];
+			ctx->q_data[MTK_Q_DATA_DST].sizeimage[1] = ctx->picinfo.fb_sz[1];
+		}
 		if (!ctx->detile_to_nv12)
 			num_p = ctx->q_data[MTK_Q_DATA_DST].fmt->num_planes;
 		vdec_if_set_param(ctx, SET_PARAM_FB_NUM_PLANES, &num_p);
@@ -1081,6 +1142,7 @@ static int vb2ops_vdec_start_streaming(struct vb2_queue *q, unsigned int count)
 {
 	struct mtk_vcodec_ctx *ctx = vb2_get_drv_priv(q);
 
+	ctx->aborting = false;
 	if (ctx->state == MTK_STATE_FLUSH)
 		ctx->state = MTK_STATE_HEADER;
 	return 0;
@@ -1095,24 +1157,35 @@ static void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
 	unsigned int i;
 
 	if (V4L2_TYPE_IS_OUTPUT(q->type)) {
+		ctx->dec_flush_buf->lastframe = NON_EOS;
 		while ((vb = v4l2_m2m_src_buf_remove(ctx->m2m_ctx))) {
 			if (vb != &ctx->dec_flush_buf->vb) {
 				buf = container_of(vb, struct mtk_video_dec_buf, vb);
 				buf->used = false;
-				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+				if (vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+					v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 			} else {
 				ctx->dec_flush_buf->lastframe = NON_EOS;
 			}
 		}
 	} else {
+		ctx->res_chg_pending = false;
+		if (ctx->state >= MTK_STATE_HEADER && ctx->decoded_frame_cnt > 0) {
+			unsigned int src_chg = 0;
+
+			vdec_if_decode(ctx, NULL, NULL, &src_chg);
+			mtk_vdec_put_fb(ctx, -1);
+		}
 		while ((vb = v4l2_m2m_dst_buf_remove(ctx->m2m_ctx))) {
 			buf = container_of(vb, struct mtk_video_dec_buf, vb);
 			mutex_lock(&ctx->buf_lock);
 			buf->used = false;
 			buf->queued_in_vb2 = false;
 			buf->queued_in_v4l2 = false;
+			buf->ready_to_display = false;
 			mutex_unlock(&ctx->buf_lock);
-			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+			if (vb->vb2_buf.state == VB2_BUF_STATE_ACTIVE)
+				v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 		}
 		wake_up_interruptible(&ctx->fm_wq);
 	}
@@ -1129,8 +1202,10 @@ static void vb2ops_vdec_stop_streaming(struct vb2_queue *q)
 		buf->used = false;
 		buf->queued_in_vb2 = false;
 		buf->queued_in_v4l2 = false;
+		buf->ready_to_display = false;
 		mutex_unlock(&ctx->buf_lock);
-		v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
+		if (b->state == VB2_BUF_STATE_ACTIVE)
+			v4l2_m2m_buf_done(vb, VB2_BUF_STATE_ERROR);
 	}
 }
 
@@ -1233,6 +1308,7 @@ int mtk_vcodec_dec_queue_init(void *priv, struct vb2_queue *src_vq,
 
 void mtk_vcodec_dec_empty_queues(struct file *file, struct mtk_vcodec_ctx *ctx)
 {
+	ctx->aborting = true;
 	ctx->state = MTK_STATE_FLUSH;
 	wake_up_interruptible(&ctx->fm_wq);
 	flush_work(&ctx->decode_work);

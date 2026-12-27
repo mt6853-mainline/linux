@@ -244,6 +244,10 @@ struct mtk_vcodec_ctx {
 
 	int decoded_frame_cnt;
 	int enc_seq_hdr_sent;
+	u8 enc_seq_hdr[256];
+	unsigned int enc_seq_hdr_sz;
+	bool aborting;
+	bool res_chg_pending;
 	struct mutex buf_lock;
 	struct mutex worker_lock;
 };

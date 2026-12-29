@@ -16,6 +16,8 @@ int mtk_consys_mcu_pc_log(u32 *log, unsigned int count);
 int mtk_consys_xo_wcn_ctrl(bool enable);
 int mtk_consys_wifi_paldo_ctrl(bool enable);
 int mtk_consys_get_emi_res(phys_addr_t *base, size_t *size);
+int mtk_consys_gps_lna_ctrl(bool enable);
+u32 mtk_consys_get_gps_lna_pin(void);
 #else
 static inline bool mtk_consys_is_ready(void)
 {
@@ -60,6 +62,14 @@ static inline int mtk_consys_wifi_paldo_ctrl(bool enable)
 static inline int mtk_consys_get_emi_res(phys_addr_t *base, size_t *size)
 {
 	return -ENODEV;
+}
+static inline int mtk_consys_gps_lna_ctrl(bool enable)
+{
+	return 0;
+}
+static inline u32 mtk_consys_get_gps_lna_pin(void)
+{
+	return 0;
 }
 #endif
 

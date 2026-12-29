@@ -20,6 +20,7 @@
 #include <linux/of_address.h>
 #include <linux/of_platform.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -182,6 +183,12 @@ struct mtk_consys {
 	struct clk *btif_clk;
 	struct clk *apdma_clk;
 
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *gps_lna_init;
+	struct pinctrl_state *gps_lna_oh;
+	struct pinctrl_state *gps_lna_ol;
+	u32 gps_lna_pin;
+
 	/* HIF_ON (MCU CUPC R) sampled before system suspend, for resume logs. */
 	u32 suspend_hif_on;
 };
@@ -226,6 +233,32 @@ u32 mtk_consys_get_adie_chipid(void)
 	return g_consys ? g_consys->adie_chipid : 0;
 }
 EXPORT_SYMBOL_GPL(mtk_consys_get_adie_chipid);
+
+int mtk_consys_gps_lna_ctrl(bool enable)
+{
+	struct pinctrl_state *state;
+
+	if (!g_consys || !g_consys->pinctrl)
+		return 0;
+
+	if (enable)
+		state = g_consys->gps_lna_oh;
+	else
+		state = g_consys->gps_lna_ol ? g_consys->gps_lna_ol :
+					       g_consys->gps_lna_init;
+
+	if (!state)
+		return 0;
+
+	return pinctrl_select_state(g_consys->pinctrl, state);
+}
+EXPORT_SYMBOL_GPL(mtk_consys_gps_lna_ctrl);
+
+u32 mtk_consys_get_gps_lna_pin(void)
+{
+	return g_consys ? g_consys->gps_lna_pin : 0;
+}
+EXPORT_SYMBOL_GPL(mtk_consys_get_gps_lna_pin);
 
 /*
  * BT PALDO is VCN33_1_BT. The vendor turns it on before RF calibration and
@@ -1801,6 +1834,30 @@ static int mtk_consys_probe(struct platform_device *pdev)
 	consys->btif_base = devm_ioremap(dev, 0x1100c000, 0x1000);
 	if (!consys->btif_base)
 		dev_warn(dev, "Failed to ioremap BTIF registers at 0x1100c000\n");
+
+	/* Optional external GPS LNA pinctrl (absent on PECM30). */
+	consys->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(consys->pinctrl)) {
+		consys->pinctrl = NULL;
+	} else {
+		struct pinctrl_state *st;
+
+		st = pinctrl_lookup_state(consys->pinctrl, "gps_lna_state_init");
+		consys->gps_lna_init = IS_ERR(st) ? NULL : st;
+		st = pinctrl_lookup_state(consys->pinctrl, "gps_lna_state_oh");
+		consys->gps_lna_oh = IS_ERR(st) ? NULL : st;
+		st = pinctrl_lookup_state(consys->pinctrl, "gps_lna_state_ol");
+		consys->gps_lna_ol = IS_ERR(st) ? NULL : st;
+
+		if (consys->gps_lna_init) {
+			ret = pinctrl_select_state(consys->pinctrl,
+						   consys->gps_lna_init);
+			if (ret)
+				dev_warn(dev, "Failed to select gps_lna_state_init: %d\n", ret);
+		}
+	}
+	of_property_read_u32(dev->of_node, "mediatek,gps-lna-pin",
+			     &consys->gps_lna_pin);
 
 	rmem_np = of_parse_phandle(dev->of_node, "memory-region", 0);
 	if (!rmem_np) {

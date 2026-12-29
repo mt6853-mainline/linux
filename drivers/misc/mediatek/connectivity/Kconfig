@@ -19,3 +19,11 @@ config MTK_WIFI_CONSYS
 	  mirroring what wlan_adaptor/wifi_pwr_on.c does on the MT6895 port.
 
 	  Say N unless you are bringing Wi-Fi up.
+
+config MTK_GPS_STP
+	bool "MT6853 CONNSYS GPS STP and EMI character devices"
+	depends on MTK_CONSYS && BT_MTKUART
+	help
+	  Exposes /dev/stpgps (STP task 2 plus WMT GPS ioctls) and /dev/gps_emi
+	  (shared CONNSYS EMI slice) backed by the shared BTIF/STP transport in
+	  btmtkuart.c and external LNA pinctrl helpers in mtk-consys.c.

@@ -23,6 +23,7 @@
 #include <linux/serdev.h>
 #include <linux/skbuff.h>
 #include <linux/soc/mediatek/mtk-consys.h>
+#include <linux/soc/mediatek/mtk-stp.h>
 #include <linux/usb.h>
 
 #include <net/bluetooth/bluetooth.h>
@@ -70,6 +71,20 @@ static u16 btmtkuart_stp_crc(const u8 *data, size_t len)
 	return crc;
 }
 
+enum mtk_stp_rx_state {
+	STP_FULL_SYNC = 0,
+	STP_FULL_RESYNC1,
+	STP_FULL_RESYNC2,
+	STP_FULL_RESYNC3,
+	STP_FULL_RESYNC4,
+	STP_FULL_HDR1,
+	STP_FULL_HDR2,
+	STP_FULL_CS,
+	STP_FULL_DATA,
+	STP_FULL_CRC1,
+	STP_FULL_CRC2,
+};
+
 struct btmtkuart_dev {
 	struct hci_dev *hdev;
 	struct serdev_device *serdev;
@@ -102,6 +117,16 @@ struct btmtkuart_dev {
 	bool	stp_full_set;
 	bool	bootstrapped;
 
+	/* Full-set STP RX state machine (BTIF/UART full mode). */
+	enum mtk_stp_rx_state stp_full_state;
+	bool	stp_prev_resync4;
+	u8	stp_hdr[3];
+	u8	stp_rx_buf[2048];
+	u16	stp_rx_len;
+	u16	stp_rx_crc;
+	u8	stp_expect_rxseq;
+	bool	stp_rxseq_valid;
+
 	/* STP task 5 carries the MCU debug/exception text stream. */
 	u8	dbg_buf[512];
 	unsigned int dbg_len;
@@ -109,9 +134,34 @@ struct btmtkuart_dev {
 	/* Raw RX tracing, enabled only around the RF calibration command. */
 	bool	rx_trace;
 
+	/*
+	 * Shared built-in SoC CONNSYS BTIF/STP state.
+	 * Lock order: transport_lock -> wmt_lock -> tx_mutex -> tx_wire_lock.
+	 * gps_rx_lock is a leaf spinlock.
+	 */
+	struct mutex transport_lock;
+	struct mutex wmt_lock;
+	struct mutex tx_mutex;
+	spinlock_t tx_wire_lock;
+	bool	frame_in_progress;
+	bool	pending_ack;
+	u8	pending_ack_seq;
+	unsigned int btif_users;
+	bool	bt_active;
+	bool	gps_active;
+	u32	ic_hw_ver;
+	u32	ic_fw_ver;
+
+	spinlock_t gps_rx_lock;
+	mtk_stp_rx_cb_t gps_rx_cb;
+	void	*gps_rx_priv;
+
 	const struct btmtkuart_data *data;
 	struct hci_uart hu;
 };
+
+static DEFINE_MUTEX(mtk_stp_dev_lock);
+static struct btmtkuart_dev *g_soc_bdev;
 
 #define btmtkuart_is_standalone(bdev)	\
 	((bdev)->data->flags & BTMTKUART_FLAG_STANDALONE_HW)
@@ -172,6 +222,85 @@ static int btmtkuart_recv_wmt(struct btmtkuart_dev *bdev,
 
 static void btmtkuart_tx_wakeup(struct btmtkuart_dev *bdev);
 
+static void btmtkuart_flush_pending_ack_locked(struct btmtkuart_dev *bdev)
+{
+	u8 ack[4];
+
+	if (!bdev->pending_ack)
+		return;
+
+	bdev->pending_ack = false;
+	ack[0] = 0x80 | (bdev->pending_ack_seq & 0x7);
+	ack[1] = 0x00;
+	ack[2] = 0x00;
+	ack[3] = (ack[0] + ack[1] + ack[2]) & 0xff;
+
+	serdev_device_write_buf(bdev->serdev, ack, sizeof(ack));
+}
+
+static int btmtkuart_stp_tx_frame(struct btmtkuart_dev *bdev, u8 stp_type,
+				  const u8 *payload, size_t len)
+{
+	struct sk_buff *skb;
+	size_t total_len = sizeof(struct mtk_stp_hdr) + len + MTK_STP_TLR_SIZE;
+	size_t written_total = 0;
+	unsigned long flags;
+	int retry = 200;
+	int ret = 0;
+
+	skb = alloc_skb(total_len, GFP_KERNEL);
+	if (!skb)
+		return -ENOMEM;
+
+	skb_reserve(skb, sizeof(struct mtk_stp_hdr));
+	skb_put_data(skb, payload, len);
+
+	mutex_lock(&bdev->tx_mutex);
+
+	spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+	btmtkuart_stp_wrap(bdev, skb, stp_type);
+	bdev->frame_in_progress = true;
+	spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+
+	mtk_consys_btif_wakeup();
+
+	while (written_total < skb->len && retry-- > 0) {
+		int written;
+
+		spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+		written = serdev_device_write_buf(bdev->serdev,
+						  skb->data + written_total,
+						  skb->len - written_total);
+		spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+
+		if (written > 0) {
+			written_total += written;
+			retry = 200;
+		} else {
+			usleep_range(500, 1000);
+		}
+	}
+
+	spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+	bdev->frame_in_progress = false;
+	btmtkuart_flush_pending_ack_locked(bdev);
+	spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+
+	if (written_total < skb->len)
+		ret = -ETIMEDOUT;
+	else
+		serdev_device_wait_until_sent(bdev->serdev, msecs_to_jiffies(100));
+
+	mutex_unlock(&bdev->tx_mutex);
+
+	if (stp_type == 4)
+		bt_dev_dbg(bdev->hdev, "Builtin WMT sync: wrote %zu of %u bytes",
+			   written_total, skb->len);
+
+	kfree_skb(skb);
+	return ret;
+}
+
 static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 			    struct btmtk_hci_wmt_params *wmt_params)
 {
@@ -185,23 +314,22 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 
 	/* Send the WMT command and wait until the WMT event returns */
 	hlen = sizeof(*hdr) + wmt_params->dlen;
-	if (hlen > 255) {
-		err = -EINVAL;
-		goto err_free_skb;
-	}
+	if (hlen > 255)
+		return -EINVAL;
 
 	wc = kzalloc(hlen, GFP_KERNEL);
-	if (!wc) {
-		err = -ENOMEM;
-		goto err_free_skb;
-	}
+	if (!wc)
+		return -ENOMEM;
 
 	hdr = &wc->hdr;
 	hdr->dir = 1;
 	hdr->op = wmt_params->op;
 	hdr->dlen = cpu_to_le16(wmt_params->dlen + 1);
 	hdr->flag = wmt_params->flag;
-	memcpy(wc->data, wmt_params->data, wmt_params->dlen);
+	if (wmt_params->dlen && wmt_params->data)
+		memcpy(wc->data, wmt_params->data, wmt_params->dlen);
+
+	mutex_lock(&bdev->wmt_lock);
 
 	mtk_consys_btif_wakeup();
 
@@ -211,44 +339,14 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 	set_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
 
 	if (btmtkuart_is_builtin_soc(bdev)) {
-		struct sk_buff *skb;
-		int total_len = sizeof(struct mtk_stp_hdr) + hlen + MTK_STP_TLR_SIZE;
-
 		bt_dev_info(hdev, "Builtin WMT sync: op=0x%02x flag=0x%02x dlen=%d (hlen=%d)",
 			    wmt_params->op, wmt_params->flag, wmt_params->dlen, hlen);
 
-		skb = alloc_skb(total_len, GFP_KERNEL);
-		if (!skb) {
+		err = btmtkuart_stp_tx_frame(bdev, 4, (const u8 *)wc, hlen);
+		if (err < 0) {
 			clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
-			err = -ENOMEM;
 			goto err_free_wc;
 		}
-
-		skb_reserve(skb, sizeof(struct mtk_stp_hdr));
-		skb_put_data(skb, wc, hlen);
-		btmtkuart_stp_wrap(bdev, skb, 4);
-
-		int total_written = 0, retry = 50;
-
-		print_hex_dump(KERN_INFO, "[btmtk_tx_stp] ", DUMP_PREFIX_OFFSET, 16, 1,
-			       skb->data, skb->len, true);
-
-		mtk_consys_btif_wakeup();
-
-		while (total_written < skb->len && retry-- > 0) {
-			int written = serdev_device_write_buf(bdev->serdev,
-							     skb->data + total_written,
-							     skb->len - total_written);
-			if (written > 0)
-				total_written += written;
-			else
-				msleep(5);
-		}
-		serdev_device_wait_until_sent(bdev->serdev, msecs_to_jiffies(100));
-		bt_dev_info(hdev, "Builtin WMT sync: wrote %d of %d bytes",
-			    total_written, skb->len);
-
-		kfree_skb(skb);
 	} else {
 		err = __hci_cmd_send(hdev, 0xfc6f, hlen, wc);
 		if (err < 0) {
@@ -373,10 +471,10 @@ static int mtk_hci_wmt_sync(struct hci_dev *hdev,
 		*wmt_params->status = status;
 
 err_free_wc:
-	kfree(wc);
-err_free_skb:
 	kfree_skb(bdev->evt_skb);
 	bdev->evt_skb = NULL;
+	mutex_unlock(&bdev->wmt_lock);
+	kfree(wc);
 
 	return err;
 }
@@ -442,34 +540,64 @@ static void btmtkuart_tx_work(struct work_struct *work)
 
 		while (1) {
 			struct sk_buff *skb = skb_dequeue(&bdev->txq);
+			unsigned long flags;
+			int retry = 100;
 			int len;
 
 			if (!skb)
 				break;
 
-			mtk_consys_btif_wakeup();
+			mutex_lock(&bdev->tx_mutex);
 
-			len = serdev_device_write_buf(serdev, skb->data,
-						      skb->len);
-			bt_dev_info(hdev, "btmtkuart_tx_work: wrote %d of %d bytes", len, skb->len);
-			hdev->stat.byte_tx += len;
-
-			skb_pull(skb, len);
-			if (skb->len > 0) {
-				skb_queue_head(&bdev->txq, skb);
-				break;
+			if (!skb->cb[0]) {
+				spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+				btmtkuart_stp_wrap(bdev, skb, 0);
+				skb->cb[0] = 1;
+				bdev->frame_in_progress = true;
+				spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
 			}
 
-			switch (hci_skb_pkt_type(skb)) {
-			case HCI_COMMAND_PKT:
-				hdev->stat.cmd_tx++;
-				break;
-			case HCI_ACLDATA_PKT:
-				hdev->stat.acl_tx++;
-				break;
-			case HCI_SCODATA_PKT:
-				hdev->stat.sco_tx++;
-				break;
+			mtk_consys_btif_wakeup();
+
+			while (skb->len > 0 && retry-- > 0) {
+				spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+				len = serdev_device_write_buf(serdev, skb->data,
+							      skb->len);
+				spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+
+				if (len > 0) {
+					bt_dev_dbg(hdev, "btmtkuart_tx_work: wrote %d of %d bytes",
+						   len, skb->len);
+					hdev->stat.byte_tx += len;
+					skb_pull(skb, len);
+					retry = 100;
+				} else {
+					usleep_range(500, 1000);
+				}
+			}
+
+			spin_lock_irqsave(&bdev->tx_wire_lock, flags);
+			bdev->frame_in_progress = false;
+			btmtkuart_flush_pending_ack_locked(bdev);
+			spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+
+			mutex_unlock(&bdev->tx_mutex);
+
+			if (skb->len == 0) {
+				switch (hci_skb_pkt_type(skb)) {
+				case HCI_COMMAND_PKT:
+					hdev->stat.cmd_tx++;
+					break;
+				case HCI_ACLDATA_PKT:
+					hdev->stat.acl_tx++;
+					break;
+				case HCI_SCODATA_PKT:
+					hdev->stat.sco_tx++;
+					break;
+				}
+			} else {
+				bt_dev_warn(hdev, "btmtkuart_tx_work: dropped %u unsent bytes",
+					    skb->len);
 			}
 
 			kfree_skb(skb);
@@ -591,7 +719,10 @@ mtk_stp_split(struct btmtkuart_dev *bdev, const unsigned char *data, int count,
  */
 static void btmtkuart_stp_send_ack(struct btmtkuart_dev *bdev)
 {
+	unsigned long flags;
 	u8 ack[4];
+
+	spin_lock_irqsave(&bdev->tx_wire_lock, flags);
 
 	/*
 	 * The vendor ACK carries the sequence number of the last frame received
@@ -599,13 +730,238 @@ static void btmtkuart_stp_send_ack(struct btmtkuart_dev *bdev)
 	 */
 	bdev->stp_txack = bdev->stp_rxseq & 0x7;
 
+	if (bdev->frame_in_progress) {
+		bdev->pending_ack = true;
+		bdev->pending_ack_seq = bdev->stp_txack;
+		spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+		return;
+	}
+
 	ack[0] = 0x80 | bdev->stp_txack;
 	ack[1] = 0x00;
 	ack[2] = 0x00;
 	ack[3] = (ack[0] + ack[1] + ack[2]) & 0xff;
 
 	serdev_device_write_buf(bdev->serdev, ack, sizeof(ack));
-	serdev_device_wait_until_sent(bdev->serdev, msecs_to_jiffies(20));
+	spin_unlock_irqrestore(&bdev->tx_wire_lock, flags);
+}
+
+static void btmtkuart_stp_reset_full_rx(struct btmtkuart_dev *bdev)
+{
+	bdev->stp_full_state = STP_FULL_SYNC;
+	bdev->stp_prev_resync4 = false;
+	bdev->stp_rx_len = 0;
+	bdev->stp_dlen = 0;
+	bdev->stp_rxseq_valid = false;
+}
+
+static void btmtkuart_dispatch_full_pkt(struct btmtkuart_dev *bdev)
+{
+	struct hci_dev *hdev = bdev->hdev;
+	u8 seq = bdev->stp_rxseq & 0x7;
+
+	if (!bdev->stp_rxseq_valid) {
+		bdev->stp_expect_rxseq = (seq + 1) & 0x7;
+		bdev->stp_rxseq_valid = true;
+	} else if (seq == bdev->stp_expect_rxseq) {
+		bdev->stp_expect_rxseq = (bdev->stp_expect_rxseq + 1) & 0x7;
+	} else if (seq == ((bdev->stp_expect_rxseq - 1) & 0x7)) {
+		/* Duplicate retransmission: ACK again and drop payload. */
+		btmtkuart_stp_send_ack(bdev);
+		return;
+	} else {
+		bt_dev_dbg(hdev, "STP RX seq jump: got=%u expect=%u",
+			   seq, bdev->stp_expect_rxseq);
+		bdev->stp_expect_rxseq = (seq + 1) & 0x7;
+	}
+
+	btmtkuart_stp_send_ack(bdev);
+
+	switch (bdev->stp_type) {
+	case 0: /* BT H:4 */
+		bdev->rx_skb = h4_recv_buf(&bdev->hu, bdev->rx_skb,
+					   bdev->stp_rx_buf, bdev->stp_dlen,
+					   mtk_recv_pkts,
+					   ARRAY_SIZE(mtk_recv_pkts));
+		if (IS_ERR(bdev->rx_skb)) {
+			int err = PTR_ERR(bdev->rx_skb);
+
+			bt_dev_err(hdev,
+				   "Frame reassembly failed (%d), STP task=0 seq=%u len=%u",
+				   err, seq, bdev->stp_dlen);
+			print_hex_dump(KERN_INFO, "[btmtk_bad_h4] ",
+				       DUMP_PREFIX_OFFSET, 16, 1,
+				       bdev->stp_rx_buf,
+				       min_t(int, bdev->stp_dlen, 64), true);
+			bdev->rx_skb = NULL;
+		}
+		break;
+	case 2: { /* GPS */
+		unsigned long flags;
+		mtk_stp_rx_cb_t cb;
+		void *priv;
+
+		spin_lock_irqsave(&bdev->gps_rx_lock, flags);
+		cb = bdev->gps_rx_cb;
+		priv = bdev->gps_rx_priv;
+		if (cb)
+			cb(bdev->stp_rx_buf, bdev->stp_dlen, priv);
+		spin_unlock_irqrestore(&bdev->gps_rx_lock, flags);
+		break;
+	}
+	case 4: /* WMT */
+		if (test_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state)) {
+			int err = btmtkuart_recv_wmt(bdev, bdev->stp_rx_buf,
+						     bdev->stp_dlen);
+			if (err) {
+				bt_dev_err(hdev,
+					   "WMT frame reassembly failed (%d)",
+					   err);
+			} else if (test_and_clear_bit(BTMTKUART_TX_WAIT_VND_EVT,
+						      &bdev->tx_state)) {
+				smp_mb__after_atomic();
+				wake_up_bit(&bdev->tx_state,
+					    BTMTKUART_TX_WAIT_VND_EVT);
+			}
+		}
+		break;
+	case 5: /* MCU debug/exception text */
+		bt_dev_err(hdev, "MCU: %.*s", bdev->stp_dlen, bdev->stp_rx_buf);
+		break;
+	case 6: /* INFO / FW runtime log */
+		bt_dev_dbg(hdev, "STP INFO task len=%u", bdev->stp_dlen);
+		break;
+	default:
+		bt_dev_dbg(hdev, "STP ignoring task=%u seq=%u len=%u",
+			   bdev->stp_type, seq, bdev->stp_dlen);
+		break;
+	}
+}
+
+static void btmtkuart_recv_full_stp(struct btmtkuart_dev *bdev,
+				    const u8 *data, size_t count)
+{
+	struct hci_dev *hdev = bdev->hdev;
+	size_t pos = 0;
+
+	while (pos < count) {
+		u8 b = data[pos];
+
+		switch (bdev->stp_full_state) {
+		case STP_FULL_RESYNC1:
+			bdev->stp_full_state = (b == 0x7f) ? STP_FULL_RESYNC2 :
+							     STP_FULL_RESYNC1;
+			break;
+		case STP_FULL_RESYNC2:
+			bdev->stp_full_state = (b == 0x7f) ? STP_FULL_RESYNC3 :
+							     STP_FULL_RESYNC1;
+			break;
+		case STP_FULL_RESYNC3:
+			bdev->stp_full_state = (b == 0x7f) ? STP_FULL_RESYNC4 :
+							     STP_FULL_RESYNC1;
+			break;
+		case STP_FULL_RESYNC4:
+			if (b == 0x7f) {
+				bdev->stp_full_state = STP_FULL_SYNC;
+				bdev->stp_prev_resync4 = true;
+			} else {
+				bdev->stp_full_state = STP_FULL_RESYNC1;
+			}
+			break;
+		case STP_FULL_SYNC:
+			if (b == 0x7f && bdev->stp_prev_resync4) {
+				/* Skip extra trailing 0x7f sync bytes. */
+			} else if (b == 0x7f) {
+				bdev->stp_prev_resync4 = false;
+				bdev->stp_full_state = STP_FULL_RESYNC2;
+			} else if (b == 0x55) {
+				bdev->stp_prev_resync4 = false;
+			} else if ((b & 0xc0) == 0x80) {
+				bdev->stp_prev_resync4 = false;
+				bdev->stp_hdr[0] = b;
+				bdev->stp_rxseq = (b >> 3) & 0x7;
+				bdev->stp_full_state = STP_FULL_HDR1;
+			} else {
+				/* Stay in SYNC to skip mandatory trailer bytes. */
+				bdev->stp_prev_resync4 = false;
+			}
+			break;
+		case STP_FULL_HDR1:
+			bdev->stp_hdr[1] = b;
+			bdev->stp_type = (b & 0x70) >> 4;
+			bdev->stp_dlen = (b & 0x0f) << 8;
+			bdev->stp_full_state = STP_FULL_HDR2;
+			break;
+		case STP_FULL_HDR2:
+			bdev->stp_hdr[2] = b;
+			bdev->stp_dlen |= b;
+			if (bdev->stp_dlen > sizeof(bdev->stp_rx_buf)) {
+				bt_dev_warn_ratelimited(hdev,
+							"STP bad len=%u task=%u, resyncing",
+							bdev->stp_dlen,
+							bdev->stp_type);
+				bdev->stp_full_state = STP_FULL_RESYNC1;
+			} else {
+				bdev->stp_full_state = STP_FULL_CS;
+			}
+			break;
+		case STP_FULL_CS:
+			if ((u8)(bdev->stp_hdr[0] + bdev->stp_hdr[1] +
+				 bdev->stp_hdr[2]) != b) {
+				bt_dev_warn_ratelimited(hdev,
+							"STP header cs error (%02x %02x %02x %02x), resyncing",
+							bdev->stp_hdr[0],
+							bdev->stp_hdr[1],
+							bdev->stp_hdr[2], b);
+				bdev->stp_full_state = STP_FULL_RESYNC1;
+			} else if (bdev->stp_dlen == 0) {
+				/* Bare ACK frame */
+				bdev->stp_full_state = STP_FULL_SYNC;
+			} else {
+				bdev->stp_rx_len = 0;
+				bdev->stp_full_state = STP_FULL_DATA;
+			}
+			break;
+		case STP_FULL_DATA: {
+			size_t n = min_t(size_t, count - pos,
+					 bdev->stp_dlen - bdev->stp_rx_len);
+
+			memcpy(bdev->stp_rx_buf + bdev->stp_rx_len,
+			       data + pos, n);
+			pos += n;
+			bdev->stp_rx_len += n;
+			if (bdev->stp_rx_len == bdev->stp_dlen)
+				bdev->stp_full_state = STP_FULL_CRC1;
+			continue;
+		}
+		case STP_FULL_CRC1:
+			bdev->stp_rx_crc = b;
+			bdev->stp_full_state = STP_FULL_CRC2;
+			break;
+		case STP_FULL_CRC2: {
+			u16 calc;
+
+			bdev->stp_rx_crc |= ((u16)b) << 8;
+			bdev->stp_full_state = STP_FULL_SYNC;
+
+			calc = btmtkuart_stp_crc(bdev->stp_rx_buf,
+						 bdev->stp_dlen);
+			if (calc != bdev->stp_rx_crc && bdev->stp_type != 5) {
+				bt_dev_warn_ratelimited(hdev,
+							"STP CRC error (task=%u seq=%u len=%u got=0x%04x calc=0x%04x)",
+							bdev->stp_type,
+							bdev->stp_rxseq,
+							bdev->stp_dlen,
+							bdev->stp_rx_crc, calc);
+			} else {
+				btmtkuart_dispatch_full_pkt(bdev);
+			}
+			break;
+		}
+		}
+
+		pos++;
+	}
 }
 
 static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
@@ -624,6 +980,11 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 			       1, data, min_t(size_t, count, 512), true);
 	} else {
 		bt_dev_dbg(hdev, "btmtkuart_recv: count=%zu", count);
+	}
+
+	if (bdev->stp_full_set) {
+		btmtkuart_recv_full_stp(bdev, data, count);
+		return;
 	}
 
 	while (sz_left > 0) {
@@ -681,7 +1042,19 @@ static void btmtkuart_recv(struct hci_dev *hdev, const u8 *data, size_t count)
 				bt_dev_err(hdev, "MCU: %s", bdev->dbg_buf);
 				bdev->dbg_len = 0;
 			}
-		} else {
+		} else if (bdev->stp_type == 2) {
+			/* GPS task (STP task 2) payload stream. */
+			unsigned long flags;
+			mtk_stp_rx_cb_t cb;
+			void *priv;
+
+			spin_lock_irqsave(&bdev->gps_rx_lock, flags);
+			cb = bdev->gps_rx_cb;
+			priv = bdev->gps_rx_priv;
+			if (cb)
+				cb(p_h4, sz_h4, priv);
+			spin_unlock_irqrestore(&bdev->gps_rx_lock, flags);
+		} else if (bdev->stp_type == 0) {
 			/* Standard Bluetooth H4 frame */
 			bdev->rx_skb = h4_recv_buf(&bdev->hu, bdev->rx_skb, p_h4,
 						   sz_h4, mtk_recv_pkts,
@@ -737,11 +1110,93 @@ static const struct serdev_device_ops btmtkuart_client_ops = {
 	.write_wakeup = btmtkuart_write_wakeup,
 };
 
+static int btmtkuart_transport_get(struct btmtkuart_dev *bdev)
+{
+	struct hci_dev *hdev = bdev->hdev;
+	struct device *dev = &bdev->serdev->dev;
+	int err;
+
+	if (bdev->btif_users > 0) {
+		bdev->btif_users++;
+		return 0;
+	}
+
+	err = serdev_device_open(bdev->serdev);
+	if (err) {
+		bt_dev_err(hdev, "Unable to open UART device %s",
+			   dev_name(dev));
+		return err;
+	}
+
+	/* BTIF is an internal bus interface with fixed baud / bus timing */
+	serdev_device_set_flow_control(bdev->serdev, false);
+
+	mtk_consys_btif_hw_init();
+
+	bdev->stp_cursor = 2;
+	bdev->stp_dlen = 0;
+	bdev->stp_type = 0;
+	btmtkuart_stp_reset_full_rx(bdev);
+	bdev->frame_in_progress = false;
+	bdev->pending_ack = false;
+	kfree_skb(bdev->evt_skb);
+	bdev->evt_skb = NULL;
+
+	bt_dev_info(hdev, "btmtkuart_open: BTIF initialized, stp_cursor=2");
+
+	/* Enable the power domain and clock the device requires */
+	pm_runtime_enable(dev);
+	err = pm_runtime_resume_and_get(dev);
+	if (err < 0)
+		goto err_disable_rpm;
+
+	err = clk_prepare_enable(bdev->clk);
+	if (err < 0)
+		goto err_put_rpm;
+
+	bdev->btif_users = 1;
+	return 0;
+
+err_put_rpm:
+	pm_runtime_put_sync(dev);
+err_disable_rpm:
+	pm_runtime_disable(dev);
+	serdev_device_close(bdev->serdev);
+	return err;
+}
+
+static void btmtkuart_transport_put(struct btmtkuart_dev *bdev)
+{
+	struct device *dev = &bdev->serdev->dev;
+
+	if (bdev->btif_users == 0)
+		return;
+
+	bdev->btif_users--;
+	if (bdev->btif_users > 0)
+		return;
+
+	clk_disable_unprepare(bdev->clk);
+	pm_runtime_put_sync(dev);
+	pm_runtime_disable(dev);
+
+	serdev_device_close(bdev->serdev);
+}
+
 static int btmtkuart_open(struct hci_dev *hdev)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
 	struct device *dev;
 	int err;
+
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		mutex_lock(&bdev->transport_lock);
+		err = btmtkuart_transport_get(bdev);
+		if (!err)
+			bdev->bt_active = true;
+		mutex_unlock(&bdev->transport_lock);
+		return err;
+	}
 
 	err = serdev_device_open(bdev->serdev);
 	if (err) {
@@ -750,25 +1205,19 @@ static int btmtkuart_open(struct hci_dev *hdev)
 		goto err_open;
 	}
 
-	if (btmtkuart_is_standalone(bdev)) {
-		if (bdev->curr_speed != bdev->desired_speed)
-			err = serdev_device_set_baudrate(bdev->serdev,
-							 115200);
-		else
-			err = serdev_device_set_baudrate(bdev->serdev,
-							 bdev->desired_speed);
+	if (bdev->curr_speed != bdev->desired_speed)
+		err = serdev_device_set_baudrate(bdev->serdev, 115200);
+	else
+		err = serdev_device_set_baudrate(bdev->serdev,
+						 bdev->desired_speed);
 
-		if (err < 0) {
-			bt_dev_err(hdev, "Unable to set baudrate UART device %s",
-				   dev_name(&bdev->serdev->dev));
-			goto  err_serdev_close;
-		}
-
-		serdev_device_set_flow_control(bdev->serdev, false);
-	} else {
-		/* BTIF is an internal bus interface with fixed baud / bus timing */
-		serdev_device_set_flow_control(bdev->serdev, false);
+	if (err < 0) {
+		bt_dev_err(hdev, "Unable to set baudrate UART device %s",
+			   dev_name(&bdev->serdev->dev));
+		goto err_serdev_close;
 	}
+
+	serdev_device_set_flow_control(bdev->serdev, false);
 
 	mtk_consys_btif_hw_init();
 
@@ -808,6 +1257,14 @@ static int btmtkuart_close(struct hci_dev *hdev)
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
 	struct device *dev = &bdev->serdev->dev;
 
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		mutex_lock(&bdev->transport_lock);
+		bdev->bt_active = false;
+		btmtkuart_transport_put(bdev);
+		mutex_unlock(&bdev->transport_lock);
+		return 0;
+	}
+
 	/* Shutdown the clock and power domain the device requires */
 	clk_disable_unprepare(bdev->clk);
 	pm_runtime_put_sync(dev);
@@ -821,6 +1278,32 @@ static int btmtkuart_close(struct hci_dev *hdev)
 static int btmtkuart_flush(struct hci_dev *hdev)
 {
 	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
+
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		mutex_lock(&bdev->transport_lock);
+		skb_queue_purge(&bdev->txq);
+		cancel_work_sync(&bdev->tx_work);
+
+		kfree_skb(bdev->rx_skb);
+		bdev->rx_skb = NULL;
+
+		if (!bdev->gps_active) {
+			serdev_device_write_flush(bdev->serdev);
+			kfree_skb(bdev->evt_skb);
+			bdev->evt_skb = NULL;
+			bdev->stp_cursor = 2;
+			bdev->stp_dlen = 0;
+			bdev->stp_type = 0;
+			btmtkuart_stp_reset_full_rx(bdev);
+			bdev->frame_in_progress = false;
+			bdev->pending_ack = false;
+			bt_dev_info(hdev, "btmtkuart_flush: stp reset");
+		} else {
+			bt_dev_info(hdev, "btmtkuart_flush: GPS active, keeping STP state");
+		}
+		mutex_unlock(&bdev->transport_lock);
+		return 0;
+	}
 
 	/* Flush any pending characters */
 	serdev_device_write_flush(bdev->serdev);
@@ -1091,7 +1574,7 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 
 	/* Step 1.4: HW Check (WMT Op 8 read of 0x80000008, vendor wmt_core_hw_check) */
 	{
-		u32 chipid = 0;
+		u32 chipid = 0, hw_ver = 0, fw_ver = 0;
 
 		err = btmtkuart_reg_read(hdev, 0x80000008, &chipid);
 		if (err < 0) {
@@ -1099,8 +1582,16 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 			release_firmware(fw);
 			return err;
 		}
-		bt_dev_info(hdev, "HW Check register 0x80000008 read OK: chip ID = 0x%04x (raw=0x%08x)",
-			    chipid & 0xffff, chipid);
+		if (btmtkuart_reg_read(hdev, 0x80000000, &hw_ver) == 0)
+			bdev->ic_hw_ver = hw_ver & 0xffff;
+		else
+			bt_dev_warn(hdev, "Failed to read GEN_HVR (0x80000000)");
+		if (btmtkuart_reg_read(hdev, 0x80000004, &fw_ver) == 0)
+			bdev->ic_fw_ver = fw_ver & 0xffff;
+		else
+			bt_dev_warn(hdev, "Failed to read GEN_FVR (0x80000004)");
+		bt_dev_info(hdev, "HW Check: chipid=0x%04x (raw=0x%08x) hw_ver=0x%04x fw_ver=0x%04x",
+			    chipid & 0xffff, chipid, bdev->ic_hw_ver, bdev->ic_fw_ver);
 	}
 
 
@@ -1265,6 +1756,7 @@ static int btmtkuart_mt6853_bootstrap(struct hci_dev *hdev)
 		 * checksum in cs and a CRC-16 trailer.
 		 */
 		bdev->stp_full_set = true;
+		btmtkuart_stp_reset_full_rx(bdev);
 		bdev->stp_txseq = 0;
 		bdev->stp_txack = 7;
 
@@ -1515,12 +2007,15 @@ static int btmtkuart_setup(struct hci_dev *hdev)
 	if (btmtkuart_is_builtin_soc(bdev)) {
 		u8 on_param = 1;
 
-		if (!bdev->bootstrapped) {
+		mutex_lock(&bdev->transport_lock);
+		if (!bdev->bootstrapped)
 			err = btmtkuart_mt6853_bootstrap(hdev);
-			if (err < 0) {
-				bt_dev_err(hdev, "MT6853 bootstrap failed (%d)", err);
-				return err;
-			}
+		else
+			err = 0;
+		mutex_unlock(&bdev->transport_lock);
+		if (err < 0) {
+			bt_dev_err(hdev, "MT6853 bootstrap failed (%d)", err);
+			return err;
 		}
 
 		bt_dev_info(hdev, "Builtin CONNSYS: powering on Bluetooth function");
@@ -1682,9 +2177,13 @@ ignore_func_on:
 
 static int btmtkuart_shutdown(struct hci_dev *hdev)
 {
+	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
 	struct btmtk_hci_wmt_params wmt_params;
 	u8 param = 0x0;
 	int err;
+
+	if (btmtkuart_is_builtin_soc(bdev))
+		btmtkuart_wmt_host_awake(hdev);
 
 	/* Disable the device */
 	wmt_params.op = BTMTK_WMT_FUNC_CTRL;
@@ -1719,7 +2218,8 @@ static int btmtkuart_send_frame(struct hci_dev *hdev, struct sk_buff *skb)
 			return err;
 	}
 
-	btmtkuart_stp_wrap(bdev, skb, 0);
+	/* Wrapped inside btmtkuart_tx_work() under tx_mutex + tx_wire_lock. */
+	skb->cb[0] = 0;
 
 	skb_queue_tail(&bdev->txq, skb);
 
@@ -1830,6 +2330,11 @@ static int btmtkuart_probe(struct serdev_device *serdev)
 
 	INIT_WORK(&bdev->tx_work, btmtkuart_tx_work);
 	skb_queue_head_init(&bdev->txq);
+	mutex_init(&bdev->transport_lock);
+	mutex_init(&bdev->wmt_lock);
+	mutex_init(&bdev->tx_mutex);
+	spin_lock_init(&bdev->tx_wire_lock);
+	spin_lock_init(&bdev->gps_rx_lock);
 
 	/* Initialize and register HCI device */
 	hdev = hci_alloc_dev();
@@ -1908,6 +2413,12 @@ static int btmtkuart_probe(struct serdev_device *serdev)
 		goto err_regulator_disable;
 	}
 
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		mutex_lock(&mtk_stp_dev_lock);
+		g_soc_bdev = bdev;
+		mutex_unlock(&mtk_stp_dev_lock);
+	}
+
 	return 0;
 
 err_regulator_disable:
@@ -1927,6 +2438,13 @@ static void btmtkuart_remove(struct serdev_device *serdev)
 	struct btmtkuart_dev *bdev = serdev_device_get_drvdata(serdev);
 	struct hci_dev *hdev = bdev->hdev;
 
+	if (btmtkuart_is_builtin_soc(bdev)) {
+		mutex_lock(&mtk_stp_dev_lock);
+		if (g_soc_bdev == bdev)
+			g_soc_bdev = NULL;
+		mutex_unlock(&mtk_stp_dev_lock);
+	}
+
 	if (btmtkuart_is_standalone(bdev)) {
 		regulator_disable(bdev->vcc);
 		clk_disable_unprepare(bdev->osc);
@@ -1935,6 +2453,251 @@ static void btmtkuart_remove(struct serdev_device *serdev)
 	hci_unregister_dev(hdev);
 	hci_free_dev(hdev);
 }
+
+static struct btmtkuart_dev *mtk_stp_get_bdev(void)
+{
+	struct btmtkuart_dev *bdev;
+
+	mutex_lock(&mtk_stp_dev_lock);
+	bdev = g_soc_bdev;
+	mutex_unlock(&mtk_stp_dev_lock);
+	return bdev;
+}
+
+bool mtk_stp_is_ready(void)
+{
+	return mtk_stp_get_bdev() != NULL;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_is_ready);
+
+int mtk_stp_gps_register_rx_cb(mtk_stp_rx_cb_t cb, void *priv)
+{
+	struct btmtkuart_dev *bdev = mtk_stp_get_bdev();
+	unsigned long flags;
+
+	if (!bdev)
+		return -ENODEV;
+
+	spin_lock_irqsave(&bdev->gps_rx_lock, flags);
+	bdev->gps_rx_cb = cb;
+	bdev->gps_rx_priv = priv;
+	spin_unlock_irqrestore(&bdev->gps_rx_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_gps_register_rx_cb);
+
+int mtk_stp_gps_power_ctrl(bool on)
+{
+	struct btmtkuart_dev *bdev = mtk_stp_get_bdev();
+	struct btmtk_hci_wmt_params wmt_params;
+	u32 status = BTMTK_WMT_INVALID;
+	u8 param = on ? 1 : 0;
+	int err = 0;
+
+	if (!bdev)
+		return -ENODEV;
+
+	mutex_lock(&bdev->transport_lock);
+
+	if (on) {
+		if (bdev->gps_active)
+			goto out;
+
+		err = btmtkuart_transport_get(bdev);
+		if (err < 0)
+			goto out;
+
+		if (!bdev->bootstrapped) {
+			err = btmtkuart_mt6853_bootstrap(bdev->hdev);
+			if (err < 0) {
+				bt_dev_err(bdev->hdev, "GPS bootstrap failed (%d)", err);
+				btmtkuart_transport_put(bdev);
+				goto out;
+			}
+		}
+
+		err = mtk_consys_gps_lna_ctrl(true);
+		if (err < 0)
+			bt_dev_warn(bdev->hdev, "GPS LNA on failed (%d)", err);
+
+		err = btmtkuart_wmt_host_awake(bdev->hdev);
+		if (err < 0)
+			bt_dev_warn(bdev->hdev, "GPS HOST_AWAKE failed (%d)", err);
+
+		wmt_params.op = BTMTK_WMT_FUNC_CTRL;
+		wmt_params.flag = 2; /* WMTDRV_TYPE_GPS */
+		wmt_params.dlen = sizeof(param);
+		wmt_params.data = &param;
+		wmt_params.status = &status;
+
+		err = mtk_hci_wmt_sync(bdev->hdev, &wmt_params);
+		if (err < 0 || status != BTMTK_WMT_ON_DONE) {
+			bt_dev_err(bdev->hdev,
+				   "GPS func ON failed (err=%d status=%u)",
+				   err, status);
+			mtk_consys_gps_lna_ctrl(false);
+			btmtkuart_transport_put(bdev);
+			if (!err)
+				err = -EIO;
+			goto out;
+		}
+
+		bdev->gps_active = true;
+		bt_dev_info(bdev->hdev, "CONNSYS GPS function enabled");
+	} else {
+		if (!bdev->gps_active)
+			goto out;
+
+		btmtkuart_wmt_host_awake(bdev->hdev);
+
+		wmt_params.op = BTMTK_WMT_FUNC_CTRL;
+		wmt_params.flag = 2; /* WMTDRV_TYPE_GPS */
+		wmt_params.dlen = sizeof(param);
+		wmt_params.data = &param;
+		wmt_params.status = &status;
+
+		err = mtk_hci_wmt_sync(bdev->hdev, &wmt_params);
+		if (err < 0)
+			bt_dev_warn(bdev->hdev, "GPS func OFF failed (%d)", err);
+		else
+			bt_dev_info(bdev->hdev, "CONNSYS GPS function disabled (status=%u)",
+				    status);
+
+		mtk_consys_gps_lna_ctrl(false);
+		bdev->gps_active = false;
+		btmtkuart_transport_put(bdev);
+	}
+
+out:
+	mutex_unlock(&bdev->transport_lock);
+	return err;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_gps_power_ctrl);
+
+int mtk_stp_gps_send(const u8 *data, size_t len)
+{
+	struct btmtkuart_dev *bdev = mtk_stp_get_bdev();
+	size_t sent = 0;
+	int err;
+
+	if (!bdev || !READ_ONCE(bdev->gps_active))
+		return -ENODEV;
+	if (!data || !len)
+		return 0;
+
+	while (sent < len) {
+		size_t chunk = min_t(size_t, len - sent, 1024);
+
+		err = btmtkuart_stp_tx_frame(bdev, 2, data + sent, chunk);
+		if (err < 0)
+			return sent ? (int)sent : err;
+		sent += chunk;
+	}
+
+	return (int)sent;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_gps_send);
+
+int mtk_stp_gps_fwctl(const u8 *tx_buf, u32 tx_len, u8 *rx_buf, u32 rx_max,
+		      u32 *rx_len)
+{
+	struct btmtkuart_dev *bdev = mtk_stp_get_bdev();
+	u8 frame[4 + 128];
+	u32 resp_len;
+	int err;
+
+	if (!bdev || !READ_ONCE(bdev->gps_active))
+		return -ENODEV;
+	if (!tx_buf || !tx_len || tx_len > 128 || !rx_buf || !rx_max || !rx_len)
+		return -EINVAL;
+
+	/* Wake MCU before taking wmt_lock (HOST_AWAKE acquires wmt_lock). */
+	btmtkuart_wmt_host_awake(bdev->hdev);
+
+	frame[0] = 0x01;
+	frame[1] = 0x32; /* WMT_GPS_MCU_CTRL_CMD (4-byte header, no flag byte) */
+	frame[2] = tx_len & 0xff;
+	frame[3] = (tx_len >> 8) & 0xff;
+	memcpy(frame + 4, tx_buf, tx_len);
+
+	mutex_lock(&bdev->wmt_lock);
+
+	mtk_consys_btif_wakeup();
+
+	kfree_skb(bdev->evt_skb);
+	bdev->evt_skb = NULL;
+	set_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
+
+	err = btmtkuart_stp_tx_frame(bdev, 4, frame, 4 + tx_len);
+	if (err < 0) {
+		clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
+		goto out_unlock;
+	}
+
+	err = wait_on_bit_timeout(&bdev->tx_state, BTMTKUART_TX_WAIT_VND_EVT,
+				  TASK_INTERRUPTIBLE, HCI_INIT_TIMEOUT);
+	if (err == -EINTR) {
+		clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
+		goto out_unlock;
+	}
+	if (err) {
+		bt_dev_err(bdev->hdev, "GPS fwctl (op 0x32) timed out");
+		clear_bit(BTMTKUART_TX_WAIT_VND_EVT, &bdev->tx_state);
+		err = -ETIMEDOUT;
+		goto out_unlock;
+	}
+
+	if (!bdev->evt_skb || bdev->evt_skb->len < 4) {
+		bt_dev_err(bdev->hdev, "GPS fwctl event too short (%u)",
+			   bdev->evt_skb ? bdev->evt_skb->len : 0);
+		err = -EPROTO;
+		goto out_unlock;
+	}
+
+	if (bdev->evt_skb->data[0] != 0x02 || bdev->evt_skb->data[1] != 0x32) {
+		bt_dev_err(bdev->hdev,
+			   "GPS fwctl unexpected evt dir=0x%02x op=0x%02x len=%u",
+			   bdev->evt_skb->data[0], bdev->evt_skb->data[1],
+			   bdev->evt_skb->len);
+		err = -EIO;
+		goto out_unlock;
+	}
+
+	resp_len = get_unaligned_le16(bdev->evt_skb->data + 2);
+	if (bdev->evt_skb->len < 4 + resp_len) {
+		bt_dev_err(bdev->hdev, "GPS fwctl truncated evt (%u < %u)",
+			   bdev->evt_skb->len, 4 + resp_len);
+		err = -EPROTO;
+		goto out_unlock;
+	}
+
+	memcpy(rx_buf, bdev->evt_skb->data + 4, min(resp_len, rx_max));
+	*rx_len = resp_len;
+	err = 0;
+
+out_unlock:
+	kfree_skb(bdev->evt_skb);
+	bdev->evt_skb = NULL;
+	mutex_unlock(&bdev->wmt_lock);
+	return err;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_gps_fwctl);
+
+int mtk_stp_get_ic_info(u32 *hw_ver, u32 *fw_ver)
+{
+	struct btmtkuart_dev *bdev = mtk_stp_get_bdev();
+
+	if (!bdev)
+		return -ENODEV;
+
+	if (hw_ver)
+		*hw_ver = bdev->ic_hw_ver;
+	if (fw_ver)
+		*fw_ver = bdev->ic_fw_ver;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(mtk_stp_get_ic_info);
 
 #define FIRMWARE_MT6853 "mediatek/mt6853/soc2_0_patch_mcu_3c_1_hdr.bin"
 

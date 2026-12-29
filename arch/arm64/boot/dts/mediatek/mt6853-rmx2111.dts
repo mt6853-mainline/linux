@@ -718,6 +718,26 @@
 		};
 	};
 
+	gpslna_pins_init: gpslna-pins-init {
+		pins-cmd-dat {
+			pinmux = <(MTK_PIN_NO(87) | 0)>;
+			output-low;
+		};
+	};
+
+	gpslna_pins_oh: gpslna-pins-oh {
+		pins-cmd-dat {
+			pinmux = <(MTK_PIN_NO(87) | 2)>;
+		};
+	};
+
+	gpslna_pins_ol: gpslna-pins-ol {
+		pins-cmd-dat {
+			pinmux = <(MTK_PIN_NO(87) | 0)>;
+			output-low;
+		};
+	};
+
 	i2c1_pins: i2c1-pins {
 		pins {
 			pinmux = <(MTK_PIN_NO(99) | 1)>,
@@ -1841,6 +1861,11 @@
 	vcn13-supply = <&mt6359_vcn13_ldo_reg>;
 	vcn33_1-supply = <&mt6359_vcn33_1_ldo_reg>;
 	vcn33_2-supply = <&mt6359_vcn33_2_ldo_reg>;
+	pinctrl-names = "gps_lna_state_init", "gps_lna_state_oh", "gps_lna_state_ol";
+	pinctrl-0 = <&gpslna_pins_init>;
+	pinctrl-1 = <&gpslna_pins_oh>;
+	pinctrl-2 = <&gpslna_pins_ol>;
+	mediatek,gps-lna-pin = <87>;
 	status = "okay";
 };
 

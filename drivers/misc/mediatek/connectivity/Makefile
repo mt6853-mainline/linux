@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0
 
 obj-$(CONFIG_MTK_WIFI_CONSYS) += wlan_consys/
+obj-$(CONFIG_MTK_GPS_STP) += gps_stp/
 
 #
 # Vendored gen4m Wi-Fi driver (PECM30 / MT6853).

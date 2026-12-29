@@ -266,28 +266,19 @@ static int mtk_btif_handle_irq(struct uart_port *port)
 	 * IIR is authoritative: the vendor handler keeps reading RBR while IIR
 	 * advertises RX data and never gates on LSR.DR.
 	 */
-	while ((iir & 0x44) && rx_count < 256) {
+	while ((iir & 0x44) && rx_count < 4096) {
 		u8 ch = serial_port_in(port, UART_RX);
 
 		tty_insert_flip_char(tport, ch, TTY_NORMAL);
 		port->icount.rx++;
 		rx_count++;
+		if ((rx_count & 0xff) == 0)
+			tty_flip_buffer_push(tport);
 		iir = serial_port_in(port, UART_IIR);
 	}
 
-	if (rx_count > 0)
+	if (rx_count & 0xff)
 		tty_flip_buffer_push(tport);
-
-	if (iir & 0x44) {
-		/*
-		 * The line is level triggered. If RX is still pending after a
-		 * full drain, flush the RX FIFO instead of returning without
-		 * progress, otherwise note_interrupt() disables the IRQ.
-		 */
-		serial_port_out(port, UART_FCR, 0x02);
-		serial_port_out(port, UART_FCR, 0x00);
-		port->icount.overrun++;
-	}
 
 	if ((iir & 0x02) && (up->ier & UART_IER_THRI))
 		serial8250_tx_chars(up);

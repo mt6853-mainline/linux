@@ -109,4 +109,20 @@
 #define MT8196_AP_BOT2                  6
 #define MT8196_AP_BOT3                  7
 
+#define MT6853_MCU_LITTLE_CPU0		0
+#define MT6853_MCU_LITTLE_CPU1		1
+#define MT6853_MCU_LITTLE_CPU2		2
+#define MT6853_MCU_LITTLE_CPU3		3
+#define MT6853_MCU_BIG_CPU0		4
+#define MT6853_MCU_BIG_CPU1		5
+
+#define MT6853_AP_GPU			0
+#define MT6853_AP_CAM			1
+#define MT6853_AP_SOC_TOP0		2
+#define MT6853_AP_SOC_TOP1		3
+#define MT6853_AP_VPU			4
+#define MT6853_AP_MD0			5
+#define MT6853_AP_MD1			6
+#define MT6853_AP_MD2			7
+
 #endif /* __MEDIATEK_LVTS_DT_H */

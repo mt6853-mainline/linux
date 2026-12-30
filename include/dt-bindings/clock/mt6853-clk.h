@@ -224,7 +224,8 @@
 #define CLK_INFRA_GCE_26M		24
 #define CLK_INFRA_MSDC1			25
 #define CLK_INFRA_MSDC1_SRC		26
-#define CLK_INFRA_NR_CLK		27
+#define CLK_INFRA_THERM			27
+#define CLK_INFRA_NR_CLK		28
 
 /* MFGCFG */
 #define CLK_MFG_BG3D			0

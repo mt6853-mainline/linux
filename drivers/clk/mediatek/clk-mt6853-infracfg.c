@@ -81,6 +81,7 @@ static const struct mtk_gate mt6853_infra_gates[] = {
 	GATE_MD(CLK_INFRA_MSDC1, "infra_msdc1", &mt6853_infra_spi0_regs, 4),
 	GATE_MTK(CLK_INFRA_MSDC1_SRC, "infra_msdc1_src", "msdc30_1_ck",
 		 &mt6853_infra_spi0_regs, 16, &mtk_clk_gate_ops_setclr),
+	GATE_MD(CLK_INFRA_THERM, "infra_therm", &mt6853_infra_btif_regs, 10),
 };
 
 static const struct mtk_clk_desc mt6853_infra_desc = {

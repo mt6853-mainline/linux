@@ -1884,10 +1884,28 @@
 };
 
 &mt6359codec {
+	/* Two-wire DMIC default (silences missing dmic-mode probe notice). */
+	mediatek,dmic-mode = <0>;
 	/* PECM30 microphones are ECM parts that need the DCC front end. */
 	mediatek,mic-type-0 = <3>;
 	mediatek,mic-type-1 = <3>;
 	mediatek,mic-type-2 = <3>;
+};
+
+&pmic_accdet {
+	/* Match stock RMX2111/MT6853 k6853v1_64_6360.dts accdet settings. */
+	mediatek,mic-vol = <8>;
+	mediatek,plugout-debounce = <1>;
+	mediatek,mic-mode = <2>;
+	mediatek,pwm-deb-setting = <0x500 0x500 1 0x1f0
+				    0x800 0x800 0x20 0x44
+				    0x4 0x1
+				    0x5 0x3 0x3 0x5 0xe>;
+	mediatek,three-key-thr = <0 80 220 400>;
+	mediatek,four-key-thr = <0 58 121 192 400>;
+	mediatek,eint-use-ext-res = <0>;
+	io-channels = <&pmic_adc MT6359_AUXADC_ACCDET>;
+	io-channel-names = "accdet";
 };
 
 &i2c1 {

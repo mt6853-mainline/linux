@@ -100,10 +100,13 @@ struct dts_data {
 	unsigned int moisture_use_ext_res;
 };
 
+struct iio_channel;
+
 struct mt6359_accdet {
 	struct snd_soc_jack *jack;
 	struct device *dev;
 	struct regmap *regmap;
+	struct iio_channel *adc_chan;
 	struct dts_data *data;
 	unsigned int caps;
 	int accdet_irq;

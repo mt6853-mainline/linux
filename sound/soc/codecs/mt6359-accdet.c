@@ -20,6 +20,7 @@
 #include <linux/init.h>
 #include <linux/irqdomain.h>
 #include <linux/irq.h>
+#include <linux/iio/consumer.h>
 #include <linux/regmap.h>
 #include <sound/soc.h>
 #include <sound/jack.h>
@@ -357,10 +358,25 @@ static unsigned int check_button(struct mt6359_accdet *priv, unsigned int v)
 
 static void is_key_pressed(struct mt6359_accdet *priv, bool pressed)
 {
+	int val = 0, ret;
+
 	priv->btn_type = priv->jack_type & ~MT6359_ACCDET_BTN_MASK;
 
-	if (pressed)
-		check_button(priv, priv->cali_voltage);
+	if (!pressed)
+		return;
+
+	if (priv->adc_chan) {
+		ret = iio_read_channel_processed(priv->adc_chan, &val);
+		if (!ret && val >= 0) {
+			priv->cali_voltage = val;
+			dev_dbg(priv->dev, "accdet key adc=%dmV\n", val);
+		} else {
+			priv->cali_voltage = 0;
+			dev_dbg(priv->dev, "accdet adc read failed: %d\n", ret);
+		}
+	}
+
+	check_button(priv, priv->cali_voltage);
 }
 
 static inline void check_jack_btn_type(struct mt6359_accdet *priv)
@@ -667,7 +683,7 @@ static int mt6359_accdet_parse_dt(struct mt6359_accdet *priv)
 	}
 
 	of_node_put(node);
-	dev_warn(priv->dev, "accdet caps=%x\n", priv->caps);
+	dev_dbg(priv->dev, "accdet caps=%x\n", priv->caps);
 
 	return 0;
 }
@@ -947,6 +963,14 @@ static int mt6359_accdet_probe(struct platform_device *pdev)
 		return ret;
 	}
 	priv->dev = &pdev->dev;
+
+	priv->adc_chan = devm_iio_channel_get(&pdev->dev, "accdet");
+	if (IS_ERR(priv->adc_chan)) {
+		ret = PTR_ERR(priv->adc_chan);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		priv->adc_chan = NULL;
+	}
 
 	ret = mt6359_accdet_parse_dt(priv);
 	if (ret) {

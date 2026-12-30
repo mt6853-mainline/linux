@@ -73,7 +73,15 @@ static struct mtk_q_data *get_q_data(struct mtk_vcodec_ctx *ctx,
 	       &ctx->q_data[MTK_Q_DATA_SRC] : &ctx->q_data[MTK_Q_DATA_DST];
 }
 
-/* Fast 16x32 Y + 16x16 UV block-tiled (MTK M21S/MM21) -> linear NV12 detiler */
+/*
+ * Fast 16x32 Y + 16x16 UV block-tiled (MTK M21S/MM21) -> linear NV12 detiler.
+ *
+ * Iterate scanline-major (r outside, tx inside) so writes to the DMA-coherent
+ * (write-combining) destination buffer stream strictly sequentially without
+ * flushing partial write-combining lines, while reads come from CPU-cached
+ * non-coherent hw_va. Use 16-byte paired 64-bit loads/stores to avoid
+ * per-block memcpy() overhead.
+ */
 static void detile_m21s_to_nv12(const u8 *src, u8 *dst,
 				u32 w, u32 h, size_t max_bytes)
 {
@@ -97,12 +105,19 @@ static void detile_m21s_to_nv12(const u8 *src, u8 *dst,
 		const u8 *trow = src + ((size_t)ty * tiles_x * 512U);
 		u8 *drow = dst + ((size_t)y0 * w);
 
-		for (tx = 0; tx < tiles_x; tx++) {
-			const u8 *tsrc = trow + ((size_t)tx << 9);
-			u8 *ddst = drow + ((size_t)tx << 4);
+		for (r = 0; r < rows; r++) {
+			const u64 *tsrc = (const u64 *)(trow + ((size_t)r << 4));
+			u64 *ddst = (u64 *)(drow + ((size_t)r * w));
 
-			for (r = 0; r < rows; r++)
-				memcpy(ddst + (size_t)r * w, tsrc + (size_t)r * 16U, 16U);
+			for (tx = 0; tx < tiles_x; tx++) {
+				u64 v0 = tsrc[0];
+				u64 v1 = tsrc[1];
+
+				ddst[0] = v0;
+				ddst[1] = v1;
+				tsrc += 64; /* 512 bytes = 64 u64s per 16x32 Y tile */
+				ddst += 2;
+			}
 		}
 	}
 
@@ -115,12 +130,19 @@ static void detile_m21s_to_nv12(const u8 *src, u8 *dst,
 		const u8 *trow = src + ((size_t)ty * tiles_x * 256U);
 		u8 *drow = dst + ((size_t)y0 * w);
 
-		for (tx = 0; tx < tiles_x; tx++) {
-			const u8 *tsrc = trow + ((size_t)tx << 8);
-			u8 *ddst = drow + ((size_t)tx << 4);
+		for (r = 0; r < rows; r++) {
+			const u64 *tsrc = (const u64 *)(trow + ((size_t)r << 4));
+			u64 *ddst = (u64 *)(drow + ((size_t)r * w));
 
-			for (r = 0; r < rows; r++)
-				memcpy(ddst + (size_t)r * w, tsrc + (size_t)r * 16U, 16U);
+			for (tx = 0; tx < tiles_x; tx++) {
+				u64 v0 = tsrc[0];
+				u64 v1 = tsrc[1];
+
+				ddst[0] = v0;
+				ddst[1] = v1;
+				tsrc += 32; /* 256 bytes = 32 u64s per 16x16 UV tile */
+				ddst += 2;
+			}
 		}
 	}
 }

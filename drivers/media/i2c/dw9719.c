@@ -11,6 +11,7 @@
 #include <linux/delay.h>
 #include <linux/i2c.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/types.h>
 
@@ -133,8 +134,8 @@ static int dw9719_power_up(struct dw9719_device *dw9719, bool detect)
 	 * at least on the DW9718S as found on the motorola-nora smartphone,
 	 * then retry the write.
 	 */
-	cci_write(dw9719->regmap, reg_pwr, DW9719_STANDBY, NULL);
-	/* the jiggle is expected to fail, don't even log that as error */
+	/* the jiggle is expected to fail, bypass cci_write() to avoid dev_err spam */
+	regmap_write(dw9719->regmap, CCI_REG_ADDR(reg_pwr), DW9719_STANDBY);
 	fsleep(200);
 	cci_write(dw9719->regmap, reg_pwr, DW9719_STANDBY, &ret);
 

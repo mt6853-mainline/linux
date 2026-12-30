@@ -313,6 +313,7 @@ static const struct mtk_mmsys_driver_data mt8192_mmsys_driver_data = {
 
 static const unsigned int mt6853_mtk_ddp_main[] = {
 	DDP_COMPONENT_OVL0,
+	DDP_COMPONENT_OVL_2L0,
 	DDP_COMPONENT_RDMA0,
 	DDP_COMPONENT_COLOR0,
 	DDP_COMPONENT_CCORR,

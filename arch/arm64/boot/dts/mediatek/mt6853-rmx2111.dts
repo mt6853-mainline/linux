@@ -1816,7 +1816,7 @@
 };
 
 &ovl_2l0 {
-	status = "disabled";
+	status = "okay";
 };
 
 &rdma0 {
